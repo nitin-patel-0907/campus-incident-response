@@ -149,7 +149,7 @@ async function startServer() {
   // 4. Resolve Incident
   app.post('/api/v1/incidents/:id/resolve', (req: Request, res: Response) => {
     try {
-      const incidentId = req.params.id;
+      const incidentId = String(req.params.id);
       const feedback = req.body?.feedback || 'Incident resolved after administrative review';
       const resolvedBy = req.body?.resolved_by || 'Admin';
 
@@ -172,7 +172,7 @@ async function startServer() {
   // 5. Mark as Spam
   app.post('/api/v1/incidents/:id/mark-spam', (req: Request, res: Response) => {
     try {
-      const incidentId = req.params.id;
+      const incidentId = String(req.params.id);
       const reason = req.body?.reason || 'Human marked as spam';
       const isGibberish = Boolean(req.body?.is_gibberish);
 
@@ -197,7 +197,7 @@ async function startServer() {
 
   // 7. Review Status
   app.get('/api/v1/review/status/:id', (req: Request, res: Response) => {
-    const inc = store.getIncidentById(req.params.id);
+    const inc = store.getIncidentById(String(req.params.id));
     if (!inc) {
       return res.status(404).json({ error: 'Incident not found' });
     }
@@ -212,7 +212,7 @@ async function startServer() {
   // 8. Start Review
   app.post('/api/v1/review/:id/start', (req: Request, res: Response) => {
     const reviewerId = req.body?.reviewer_id || 'Staff Reviewer';
-    const entry = store.startReview(req.params.id, reviewerId);
+    const entry = store.startReview(String(req.params.id), reviewerId);
     if (!entry) {
       return res.status(404).json({ error: 'Review item not found' });
     }
@@ -225,7 +225,7 @@ async function startServer() {
     const notes = req.body?.notes || 'Completed review';
     const conditions = req.body?.conditions || [];
 
-    const entry = store.completeReview(req.params.id, action, notes, conditions);
+    const entry = store.completeReview(String(req.params.id), action, notes, conditions);
     if (!entry) {
       return res.status(404).json({ error: 'Review item not found' });
     }
@@ -340,9 +340,9 @@ async function startServer() {
   });
 
   app.get('/api/v1/workflows/:id/status', (req: Request, res: Response) => {
-    const inc = store.getIncidentById(req.params.id);
+    const inc = store.getIncidentById(String(req.params.id));
     return res.json({
-      workflow_id: req.params.id,
+      workflow_id: String(req.params.id),
       status: inc ? inc.status : 'completed',
       current_stage: 'evaluation',
       progress_percentage: 100.0,
@@ -360,7 +360,10 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (req: Request, res: Response) => {
+    app.use((req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'API endpoint not found' });
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

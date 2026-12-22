@@ -559,6 +559,23 @@ class ApiClient {
   }
 
   /**
+   * Mark an incident as spam
+   */
+  async markIncidentAsSpam(
+    incidentId: string,
+    reason: string = 'Human marked as spam',
+    isGibberish: boolean = false
+  ): Promise<{ success: boolean; message: string }> {
+    return this.request(`/api/v1/incidents/${incidentId}/mark-spam`, {
+      method: 'POST',
+      body: JSON.stringify({
+        reason,
+        is_gibberish: isGibberish,
+      }),
+    });
+  }
+
+  /**
    * Health check
    */
   async healthCheck(): Promise<{
@@ -619,6 +636,4 @@ class ApiClient {
 // Export singleton instance
 export const apiClient = new ApiClient();
 
-// Export types and utilities
-export type { WorkflowResult, WorkflowStatus, IncidentReport, SimulationRequest };
 export default apiClient;
