@@ -1,13 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import {
-  Play,
-  ShieldCheck,
-  CheckCircle2,
-  Lightbulb,
-  Gauge,
-} from "lucide-react";
+import { Play, ShieldCheck, CheckCircle2, Lightbulb, Gauge } from "lucide-react";
 import {
   ResponsiveContainer,
   RadarChart,
@@ -22,7 +16,12 @@ import {
   YAxis,
   CartesianGrid,
 } from "recharts";
-import apiClient from "@/lib/api";
+import { useAuth } from "@/components/FirebaseProvider";
+import { analyzeIncidentLocally } from "@/lib/incidentEngine";
+import {
+  fetchInsightsFromFirestore,
+  submitIncidentToFirestore,
+} from "@/lib/firestoreStore";
 import {
   ChartTooltip,
   ErrorState,
@@ -30,103 +29,110 @@ import {
   PageCard,
   StatusBadge,
 } from "@/components/DashboardPrimitives";
-import { formatLabel } from "@/lib/utils";
+
+const SIMULATION_SCENARIOS: Record<
+  string,
+  { name: string; report: string; severity: string; location: string }
+> = {
+  theft: {
+    name: "Personal Property Theft",
+    report:
+      "Simulated report: A student reported an unattended laptop bag stolen from the 3rd floor quiet study area in the Main Library.",
+    severity: "medium",
+    location: "Main Campus Library",
+  },
+  harassment: {
+    name: "Interpersonal Harassment Report",
+    report:
+      "Simulated report: Repeated aggressive verbal harassment reported near Residence Hall A north entry.",
+    severity: "high",
+    location: "Residence Hall A",
+  },
+  medical: {
+    name: "Medical Emergency",
+    report:
+      "Simulated report: An individual slipped on a wet staircase in the Science Building and requires immediate first responder assistance.",
+    severity: "high",
+    location: "Science & Engineering Complex",
+  },
+  vandalism: {
+    name: "Facility Vandalism",
+    report:
+      "Simulated report: Graffiti and damaged door handles reported on the exterior of the Arts & Humanities pavilion.",
+    severity: "medium",
+    location: "Arts & Humanities Pavilion",
+  },
+  safety: {
+    name: "Environmental Safety Hazard",
+    report:
+      "Simulated report: Minor liquid spill and chemical odor noticed near the second-floor chemistry prep lab.",
+    severity: "medium",
+    location: "Science & Engineering Complex",
+  },
+};
 
 export default function InsightsPage() {
+  const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const [selectedScenario, setSelectedScenario] = useState("theft");
 
-  const overviewQuery = useQuery({
-    queryKey: ["analytics-overview"],
-    queryFn: async () => {
-      const res = await fetch("/api/analytics/overview");
-      if (!res.ok) throw new Error("Failed to load overview analytics");
-      return res.json();
-    },
-  });
-
-  const trendsQuery = useQuery({
-    queryKey: ["analytics-trends"],
-    queryFn: async () => {
-      const res = await fetch("/api/analytics/trends");
-      if (!res.ok) throw new Error("Failed to load trend analytics");
-      return res.json();
-    },
-  });
-
-  const policiesQuery = useQuery({
-    queryKey: ["analytics-policies"],
-    queryFn: async () => {
-      const res = await fetch("/api/analytics/policies");
-      if (!res.ok) throw new Error("Failed to load policy analytics");
-      return res.json();
-    },
-  });
-
-  const performanceQuery = useQuery({
-    queryKey: ["performance-insights"],
-    queryFn: async () => {
-      const res = await fetch("/api/v1/analytics/performance-insights");
-      if (!res.ok) throw new Error("Failed to load performance insights");
-      return res.json();
-    },
-  });
-
-  const scenariosQuery = useQuery({
-    queryKey: ["simulation-scenarios"],
-    queryFn: () => apiClient.getSimulationScenarios(),
+  const { data, isLoading, error, refetch } = useQuery({
+    queryKey: ["insights-data", user?.uid, isAdmin],
+    enabled: Boolean(user?.uid),
+    queryFn: () => fetchInsightsFromFirestore({ uid: user!.uid, isAdmin }),
   });
 
   const runSimulationMutation = useMutation({
-    mutationFn: (scenarioType: string) =>
-      apiClient.runSimulation({
-        scenario_type: scenarioType,
-        incident_count: 1,
-        time_acceleration: 1,
-      }),
-    onSuccess: (res) => {
-      toast.success(res.message);
+    mutationFn: async (scenarioKey: string) => {
+      if (!user?.uid) throw new Error("Please sign in first.");
+      const scenario = SIMULATION_SCENARIOS[scenarioKey] || SIMULATION_SCENARIOS.theft;
+      const analyzed = analyzeIncidentLocally({
+        report: scenario.report,
+        executionMode: "simulate",
+        incidentType: scenarioKey,
+        severity: scenario.severity,
+        location: scenario.location,
+        anonymous: false,
+        reporterName: "Simulation Runner",
+        reporterRole: "staff",
+      });
+      await submitIncidentToFirestore({
+        uid: user.uid,
+        analyzed,
+        reporterName: "Simulation Runner",
+        reporterRole: "staff",
+      });
+      return analyzed.incidentId;
+    },
+    onSuccess: (incidentId) => {
+      toast.success(`Simulation '${selectedScenario}' persisted as ${incidentId}.`);
+      queryClient.invalidateQueries({ queryKey: ["insights-data"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
       queryClient.invalidateQueries({ queryKey: ["review-queue"] });
-      queryClient.invalidateQueries({ queryKey: ["analytics-overview"] });
-      queryClient.invalidateQueries({ queryKey: ["analytics-trends"] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Simulation failed.");
     },
   });
 
-  if (
-    overviewQuery.isLoading ||
-    trendsQuery.isLoading ||
-    policiesQuery.isLoading ||
-    performanceQuery.isLoading
-  ) {
-    return <LoadingState message="Loading analytics and evaluation insights..." />;
-  }
-
-  if (overviewQuery.error || !overviewQuery.data) {
+  if (isLoading) return <LoadingState message="Loading analytics and evaluation insights..." />;
+  if (error || !data) {
     return (
       <ErrorState
-        message="Could not fetch analytics overview."
-        onRetry={() => overviewQuery.refetch()}
+        message={error instanceof Error ? error.message : "Could not load insights."}
+        onRetry={() => refetch()}
       />
     );
   }
 
-  const overview = overviewQuery.data;
-  const trends = trendsQuery.data;
-  const policies = policiesQuery.data;
-  const insights = performanceQuery.data?.insights;
-  const scenarios = scenariosQuery.data?.scenarios || {};
-
-  const dayOfWeekData = Object.entries(trends?.day_of_week || {}).map(([day, count]) => ({
-    day: day.slice(0, 3),
+  const { overview, trends, policies, insights } = data;
+  const dayOfWeekData = Object.entries(trends.day_of_week).map(([day, count]) => ({
+    day,
     incidents: Number(count),
   }));
 
-  const hotspotData = Object.entries(trends?.location_hotspots || {})
+  const hotspotData = Object.entries(trends.location_hotspots)
     .map(([location, count]) => ({ location, count: Number(count) }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 6);
@@ -137,7 +143,7 @@ export default function InsightsPage() {
         <div>
           <h2 className="text-2xl font-bold">Evaluation Insights & Simulation</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Performance benchmarks, campus hotspot trends, compliance checks, and live scenario runner.
+            Live metrics computed directly from bounded Cloud Firestore queries.
           </p>
         </div>
 
@@ -147,9 +153,9 @@ export default function InsightsPage() {
             onChange={(e) => setSelectedScenario(e.target.value)}
             className="px-3 py-1.5 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
           >
-            {Object.entries(scenarios).map(([key, val]: [string, any]) => (
+            {Object.entries(SIMULATION_SCENARIOS).map(([key, val]) => (
               <option key={key} value={key}>
-                {val?.name || formatLabel(key)}
+                {val.name}
               </option>
             ))}
           </select>
@@ -165,61 +171,59 @@ export default function InsightsPage() {
         </PageCard>
       </div>
 
-      {/* Accuracy & efficiency metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <PageCard className="p-5">
           <div className="text-xs text-muted-foreground uppercase">Classification Accuracy</div>
           <div className="text-2xl font-bold font-sora mt-1">
-            {insights?.accuracy?.overall_accuracy ?? "—"}%
+            {insights.accuracy.overall_accuracy}%
           </div>
           <div className="text-xs text-muted-foreground mt-1">
-            Severity prediction: {insights?.accuracy?.severity_prediction_accuracy ?? "—"}%
+            Severity prediction: {insights.accuracy.severity_prediction_accuracy}%
           </div>
         </PageCard>
         <PageCard className="p-5">
           <div className="text-xs text-muted-foreground uppercase">Autonomous Resolution</div>
           <div className="text-2xl font-bold font-sora mt-1">
-            {insights?.resolution?.autonomous_resolution_rate ?? "—"}%
+            {insights.resolution.autonomous_resolution_rate}%
           </div>
           <div className="text-xs text-muted-foreground mt-1">
-            Human review rate: {insights?.resolution?.human_intervention_rate ?? "—"}%
+            Human review rate: {insights.resolution.human_intervention_rate}%
           </div>
         </PageCard>
         <PageCard className="p-5">
           <div className="text-xs text-muted-foreground uppercase">Avg Resolution Time</div>
           <div className="text-2xl font-bold font-sora mt-1">
-            {insights?.resolution?.avg_resolution_time_minutes ?? "—"} min
+            {insights.resolution.avg_resolution_time_minutes} min
           </div>
           <div className="text-xs text-muted-foreground mt-1">
-            First response: {insights?.resolution?.first_response_latency_seconds ?? "—"}s
+            First response: {insights.resolution.first_response_latency_seconds}s
           </div>
         </PageCard>
         <PageCard className="p-5">
           <div className="text-xs text-muted-foreground uppercase">Spam Defense</div>
           <div className="text-2xl font-bold font-sora mt-1">
-            {insights?.spam_defense?.total_spam_blocked ?? 0}
+            {insights.spam_defense.total_spam_blocked}
           </div>
           <div className="text-xs text-muted-foreground mt-1">
-            Gibberish blocked: {insights?.spam_defense?.gibberish_detected ?? 0}
+            Gibberish flagged: {insights.spam_defense.gibberish_detected}
           </div>
         </PageCard>
       </div>
 
-      {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <PageCard className="p-5">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-semibold">Pipeline Evaluation Radar</h3>
               <p className="text-xs text-muted-foreground">
-                Overall Score: {overview.overall_score}% (+{overview.trend}%)
+                Overall Score: {overview.overall_score}%
               </p>
             </div>
             <Gauge className="h-5 w-5 text-primary" />
           </div>
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <RadarChart data={overview.performance_metrics || []}>
+              <RadarChart data={overview.performance_metrics}>
                 <PolarGrid stroke="hsl(var(--border))" />
                 <PolarAngleAxis
                   dataKey="subject"
@@ -247,8 +251,7 @@ export default function InsightsPage() {
           <div className="mb-4">
             <h3 className="text-base font-semibold">Activity by Day of Week</h3>
             <p className="text-xs text-muted-foreground">
-              {trends?.period || "Last 30 Days"} • Anonymous rate:{" "}
-              {trends?.anonymous_reporting_rate ?? 0}%
+              {trends.period} • Anonymous rate: {trends.anonymous_reporting_rate}%
             </p>
           </div>
           <div className="h-72 w-full">
@@ -265,7 +268,6 @@ export default function InsightsPage() {
         </PageCard>
       </div>
 
-      {/* Hotspots & Policy checks */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <PageCard className="p-5 space-y-4">
           <h3 className="text-base font-semibold">Location Hotspots</h3>
@@ -297,12 +299,12 @@ export default function InsightsPage() {
           <div className="flex items-center justify-between">
             <h3 className="text-base font-semibold">Policy Compliance Checklist</h3>
             <StatusBadge
-              label={`${policies?.compliance_rate ?? 0}% Compliant`}
+              label={`${policies.compliance_rate}% Compliant`}
               className="bg-success/15 text-emerald-700 dark:text-emerald-400 border-success/30"
             />
           </div>
           <div className="space-y-2.5">
-            {(policies?.items || []).map((item: any) => (
+            {policies.items.map((item) => (
               <div
                 key={item.label}
                 className="flex items-start gap-2.5 p-3 rounded-lg border border-border bg-background/60"
@@ -322,14 +324,13 @@ export default function InsightsPage() {
         </PageCard>
       </div>
 
-      {/* Lessons learned */}
       <PageCard className="p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Lightbulb className="h-5 w-5 text-amber-500" />
           <h3 className="text-base font-semibold">Lessons Learned & Recommendations</h3>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(overview.lessons_learned || []).map((lesson: any) => (
+          {overview.lessons_learned.map((lesson) => (
             <div
               key={lesson.title}
               className="p-4 rounded-lg border border-border bg-background/60 space-y-1.5"

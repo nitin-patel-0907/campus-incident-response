@@ -231,10 +231,12 @@ class ApiClient {
       
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        const statusLabel = response.statusText ? ` ${response.statusText}` : '';
         throw new Error(
-          errorData.detail || 
-          errorData.message || 
-          `HTTP ${response.status}: ${response.statusText}`
+          errorData.detail ||
+          errorData.message ||
+          errorData.error ||
+          `HTTP ${response.status}${statusLabel}`
         );
       }
 
@@ -455,10 +457,12 @@ class ApiClient {
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
+      const statusLabel = response.statusText ? ` ${response.statusText}` : '';
       throw new Error(
-        errorData.detail || 
-        errorData.message || 
-        `HTTP ${response.status}: ${response.statusText}`
+        errorData.detail ||
+        errorData.message ||
+        errorData.error ||
+        `HTTP ${response.status}${statusLabel}`
       );
     }
 

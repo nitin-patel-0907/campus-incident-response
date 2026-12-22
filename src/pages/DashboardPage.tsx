@@ -1,5 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +11,7 @@ import {
   FilePlus2,
   ArrowRight,
   Activity,
+  Database,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -25,7 +28,11 @@ import {
   Bar,
   Legend,
 } from "recharts";
-import apiClient from "@/lib/api";
+import { useAuth } from "@/components/FirebaseProvider";
+import {
+  fetchDashboardAnalyticsFromFirestore,
+  seedSampleIncidentsToFirestore,
+} from "@/lib/firestoreStore";
 import {
   ChartLegend,
   ChartTooltip,
@@ -44,10 +51,36 @@ import {
 const PIE_COLORS = ["#0ea5e9", "#6366f1", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6"];
 
 export default function DashboardPage() {
+  const { user, isAdmin } = useAuth();
+  const queryClient = useQueryClient();
+  const [seeding, setSeeding] = useState(false);
+
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["dashboard-analytics"],
-    queryFn: () => apiClient.getDashboardAnalytics(),
+    queryKey: ["dashboard-analytics", user?.uid, isAdmin],
+    enabled: Boolean(user?.uid),
+    queryFn: () =>
+      fetchDashboardAnalyticsFromFirestore({
+        uid: user!.uid,
+        isAdmin,
+      }),
   });
+
+  const handleSeedSamples = async () => {
+    if (!user?.uid) return;
+    setSeeding(true);
+    try {
+      const count = await seedSampleIncidentsToFirestore(user.uid);
+      toast.success(`Saved ${count} sample campus incidents to Firestore.`);
+      queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["incident-history"] });
+      queryClient.invalidateQueries({ queryKey: ["review-queue"] });
+      queryClient.invalidateQueries({ queryKey: ["insights-data"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to seed sample incidents.");
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   if (isLoading) return <LoadingState message="Loading campus safety dashboard..." />;
   if (error || !data) {
@@ -112,21 +145,33 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header row */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold">Campus Safety Overview</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Live summary of submitted incidents, triage scores, and policy compliance.
+            Persistent Cloud Firestore summary of incidents, triage scores, and policy compliance.
           </p>
         </div>
-        <Link
-          to="/report"
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity shrink-0"
-        >
-          <FilePlus2 className="h-4 w-4" />
-          Report Incident
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          {stats.total_incidents === 0 && (
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={handleSeedSamples}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-border bg-card hover:bg-muted text-sm font-medium transition-colors"
+            >
+              <Database className="h-4 w-4 text-primary" />
+              {seeding ? "Seeding..." : "Load Sample Incidents"}
+            </button>
+          )}
+          <Link
+            to="/report"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity shrink-0"
+          >
+            <FilePlus2 className="h-4 w-4" />
+            Report Incident
+          </Link>
+        </div>
       </div>
 
       {/* KPI cards */}
@@ -209,8 +254,8 @@ export default function DashboardPage() {
           </div>
           <div className="h-72 w-full">
             {typeData.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
-                No incident categories recorded yet.
+              <div className="h-full flex items-center justify-center text-sm text-muted-foreground text-center px-4">
+                No incident categories yet. Submit a report or load sample incidents.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -320,7 +365,7 @@ export default function DashboardPage() {
         <div className="p-5 border-b border-border flex items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-semibold">Recent Incidents</h3>
-            <p className="text-xs text-muted-foreground">Latest campus reports in storage</p>
+            <p className="text-xs text-muted-foreground">Latest persistent records</p>
           </div>
           <Link
             to="/history"
@@ -362,7 +407,9 @@ export default function DashboardPage() {
                       className={statusBadgeClass(inc.status)}
                     />
                   </td>
-                  <td className="py-3 px-4 font-medium">{Math.round(inc.confidence_score || 0)}%</td>
+                  <td className="py-3 px-4 font-medium">
+                    {Math.round(inc.confidence_score || 0)}%
+                  </td>
                   <td className="py-3 px-4 text-xs text-muted-foreground whitespace-nowrap">
                     {formatDateTime(inc.created_at)}
                   </td>
@@ -371,7 +418,7 @@ export default function DashboardPage() {
               {recent_incidents.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-muted-foreground">
-                    No incidents reported yet. Submit a report to populate the dashboard.
+                    No incidents stored yet. Submit a report or click Load Sample Incidents above.
                   </td>
                 </tr>
               )}

@@ -12,7 +12,10 @@ import {
   Moon,
   Menu,
   X,
+  LogOut,
+  LogIn,
 } from "lucide-react";
+import { useAuth } from "@/components/FirebaseProvider";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -26,6 +29,7 @@ const NAV_ITEMS = [
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { resolvedTheme, setTheme } = useTheme();
+  const { user, authReady, isAdmin, signingIn, authError, signInWithGoogle, signOutUser } = useAuth();
   const location = useLocation();
 
   const currentNav = NAV_ITEMS.find((item) =>
@@ -35,6 +39,52 @@ export function AppLayout() {
   const toggleTheme = () => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
   };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background text-foreground">
+        <div className="flex flex-col items-center gap-3 text-muted-foreground">
+          <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+          <p className="text-sm">Connecting to campus safety workspace...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-6">
+        <div className="max-w-md w-full bg-card border border-border rounded-2xl p-8 shadow-xl space-y-6 text-center">
+          <div className="h-14 w-14 mx-auto rounded-2xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
+            <ShieldCheck className="h-8 w-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-2xl font-bold font-sora">AI For Safety</h1>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Sign in with Google to access persistent Cloud Firestore incident storage, human review queue, and live safety analytics.
+            </p>
+          </div>
+          {authError && (
+            <div className="p-3 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs">
+              {authError}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={signInWithGoogle}
+            className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity"
+          >
+            <LogIn className="h-4 w-4" />
+            {signingIn ? "Signing in..." : "Sign in with Google"}
+          </button>
+          <p className="text-[11px] text-muted-foreground">
+            FERPA, Clery Act, and Title IX policies enforce strict access isolation on every record.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-background text-foreground">
@@ -78,30 +128,37 @@ export function AppLayout() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-sidebar-border text-xs text-slate-400">
-          <div className="font-medium text-slate-200 mb-1">Safety & Policy</div>
-          <p className="leading-relaxed">
-            FERPA, Clery Act, and Title IX compliance checks run on every submission.
-          </p>
+        <div className="p-4 border-t border-sidebar-border space-y-3">
+          <div className="text-xs">
+            <div className="font-medium text-white truncate">
+              {user.displayName || user.email}
+            </div>
+            <div className="text-slate-400 truncate mt-0.5">
+              {isAdmin ? "Campus Safety Admin" : "Campus Member"}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={signOutUser}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-sidebar-border text-xs font-medium text-slate-200 hover:bg-sidebar-accent transition-colors"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign out
+          </button>
         </div>
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-black/60"
-            onClick={() => setMobileOpen(false)}
-          />
+          <div className="fixed inset-0 bg-black/60" onClick={() => setMobileOpen(false)} />
           <aside className="relative w-64 max-w-[80vw] bg-sidebar text-sidebar-foreground flex flex-col z-10 shadow-xl">
             <div className="h-16 flex items-center justify-between px-5 border-b border-sidebar-border">
               <div className="flex items-center gap-2.5">
                 <div className="h-8 w-8 rounded-lg bg-sidebar-primary/15 border border-sidebar-primary/30 flex items-center justify-center text-sidebar-primary">
                   <ShieldCheck className="h-4 w-4" />
                 </div>
-                <span className="font-sora font-semibold text-sm text-white">
-                  AI For Safety
-                </span>
+                <span className="font-sora font-semibold text-sm text-white">AI For Safety</span>
               </div>
               <button
                 type="button"
@@ -136,6 +193,16 @@ export function AppLayout() {
                 );
               })}
             </nav>
+            <div className="p-4 border-t border-sidebar-border">
+              <button
+                type="button"
+                onClick={signOutUser}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-sidebar-border text-xs font-medium text-slate-200 hover:bg-sidebar-accent"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            </div>
           </aside>
         </div>
       )}
@@ -152,33 +219,29 @@ export function AppLayout() {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-semibold truncate">
-                {currentNav?.label || "Campus Incident Response"}
-              </h1>
-            </div>
+            <h1 className="text-base sm:text-lg font-semibold truncate">
+              {currentNav?.label || "Campus Incident Response"}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-sm font-medium transition-colors"
-              aria-label="Toggle theme"
-            >
-              {resolvedTheme === "dark" ? (
-                <>
-                  <Sun className="h-4 w-4 text-amber-400" />
-                  <span className="hidden sm:inline">Light</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="h-4 w-4 text-slate-700" />
-                  <span className="hidden sm:inline">Dark</span>
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-sm font-medium transition-colors"
+            aria-label="Toggle theme"
+          >
+            {resolvedTheme === "dark" ? (
+              <>
+                <Sun className="h-4 w-4 text-amber-400" />
+                <span className="hidden sm:inline">Light</span>
+              </>
+            ) : (
+              <>
+                <Moon className="h-4 w-4 text-slate-700" />
+                <span className="hidden sm:inline">Dark</span>
+              </>
+            )}
+          </button>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">

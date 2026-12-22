@@ -1,0 +1,378 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'nitinpatel7337@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShortString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 240));
+    }
+
+    // --- Entity Validation Blueprints (No existing() or diff() inside) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidShortString(data.displayName, 1, 120) &&
+        data.role == 'member' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'universityId', 'contact', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidShortString(data.email, 3, 200) &&
+        (!('universityId' in data) || isValidShortString(data.universityId, 0, 64)) &&
+        (!('contact' in data) || isValidShortString(data.contact, 0, 120)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIncident(data) {
+      return data.keys().hasAll([
+          'incidentId', 'ownerId', 'incidentType', 'severity', 'priority',
+          'location', 'description', 'status', 'executionMode', 'anonymous',
+          'confidenceScore', 'overallScore', 'effectivenessRating',
+          'humanReviewRequired', 'resolutionReason', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'incidentId', 'ownerId', 'incidentType', 'severity', 'priority',
+          'location', 'description', 'status', 'executionMode', 'anonymous',
+          'confidenceScore', 'overallScore', 'effectivenessRating',
+          'humanReviewRequired', 'reviewReasons', 'reviewExplanation',
+          'immediateActions', 'resolutionReason', 'resolutionFeedback',
+          'resolvedBy', 'resolvedAt', 'spamReason', 'isGibberish',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.incidentId) &&
+        isValidId(data.ownerId) &&
+        data.incidentType in ['theft', 'harassment', 'medical', 'vandalism', 'safety', 'maintenance', 'other'] &&
+        data.severity in ['low', 'medium', 'high', 'critical'] &&
+        data.priority in ['low', 'medium', 'high', 'critical', 'urgent'] &&
+        isValidShortString(data.location, 2, 160) &&
+        isValidShortString(data.description, 5, 2000) &&
+        data.status in ['unresolved', 'resolved', 'in_progress', 'spam'] &&
+        data.executionMode in ['simulate', 'execute'] &&
+        data.anonymous is bool &&
+        data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+        data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100 &&
+        isValidShortString(data.effectivenessRating, 1, 40) &&
+        data.humanReviewRequired is bool &&
+        (!('reviewReasons' in data) || isBoundedStringList(data.reviewReasons, 5)) &&
+        (!('reviewExplanation' in data) || isValidShortString(data.reviewExplanation, 0, 500)) &&
+        (!('immediateActions' in data) || isBoundedStringList(data.immediateActions, 6)) &&
+        isValidShortString(data.resolutionReason, 0, 500) &&
+        (!('resolutionFeedback' in data) || isValidShortString(data.resolutionFeedback, 0, 1000)) &&
+        (!('resolvedBy' in data) || isValidShortString(data.resolvedBy, 1, 120)) &&
+        (!('resolvedAt' in data) || data.resolvedAt is timestamp) &&
+        (!('spamReason' in data) || isValidShortString(data.spamReason, 0, 300)) &&
+        (!('isGibberish' in data) || data.isGibberish is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidIncidentReporterPrivate(data) {
+      return data.keys().hasAll(['incidentId', 'ownerId', 'reporterName', 'reporterRole', 'updatedAt']) &&
+        data.keys().hasOnly(['incidentId', 'ownerId', 'reporterName', 'universityId', 'reporterRole', 'contact', 'updatedAt']) &&
+        isValidId(data.incidentId) &&
+        isValidId(data.ownerId) &&
+        isValidShortString(data.reporterName, 1, 120) &&
+        (!('universityId' in data) || isValidShortString(data.universityId, 0, 64)) &&
+        data.reporterRole in ['student', 'faculty', 'staff', 'visitor'] &&
+        (!('contact' in data) || isValidShortString(data.contact, 0, 120)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReviewItem(data) {
+      return data.keys().hasAll([
+          'incidentId', 'ownerId', 'status', 'priority', 'incidentType',
+          'location', 'descriptionSummary', 'explanation', 'reasons',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'incidentId', 'ownerId', 'status', 'priority', 'incidentType',
+          'location', 'descriptionSummary', 'explanation', 'reasons',
+          'reviewerId', 'reviewerUid', 'decision', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.incidentId) &&
+        isValidId(data.ownerId) &&
+        data.status in ['pending', 'in_review', 'completed', 'escalated'] &&
+        data.priority in ['urgent', 'high', 'medium', 'low'] &&
+        isValidShortString(data.incidentType, 1, 40) &&
+        isValidShortString(data.location, 1, 160) &&
+        isValidShortString(data.descriptionSummary, 1, 500) &&
+        isValidShortString(data.explanation, 1, 500) &&
+        isBoundedStringList(data.reasons, 5) &&
+        (!('reviewerId' in data) || isValidShortString(data.reviewerId, 1, 120)) &&
+        (!('reviewerUid' in data) || isValidId(data.reviewerUid)) &&
+        (!('decision' in data) || data.decision in ['approve', 'escalate', 'request_info']) &&
+        (!('notes' in data) || isValidShortString(data.notes, 0, 1000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'logId', 'ownerId', 'incidentId', 'action', 'complianceStatus',
+          'status', 'details', 'automated', 'policiesChecked', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'logId', 'ownerId', 'incidentId', 'action', 'complianceStatus',
+          'status', 'details', 'automated', 'policiesChecked', 'createdAt'
+        ]) &&
+        isValidId(data.logId) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.incidentId) &&
+        isValidShortString(data.action, 1, 80) &&
+        isValidShortString(data.complianceStatus, 1, 40) &&
+        isValidShortString(data.status, 1, 40) &&
+        isValidShortString(data.details, 1, 400) &&
+        data.automated is bool &&
+        isBoundedStringList(data.policiesChecked, 6) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Read-only admin membership docs (managed outside client SDK)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
+    // Connectivity probe doc
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if false;
+    }
+
+    // Non-PII user profiles
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+
+      // Isolated PII subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'universityId', 'contact', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // Incidents (PII stripped to /private subcollection)
+    match /incidents/{incidentId} {
+      allow get: if isValidId(incidentId) && (
+        isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(incidentId) &&
+        isValidIncident(incoming()) &&
+        incoming().incidentId == incidentId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status in ['unresolved', 'resolved'] &&
+        !('resolvedBy' in incoming()) &&
+        !('resolvedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(incidentId) &&
+        isValidIncident(incoming()) &&
+        incoming().incidentId == existing().incidentId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() && (
+          // Action: Resolve incident
+          (
+            existing().status != 'spam' &&
+            incoming().status == 'resolved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'resolutionFeedback', 'resolvedBy', 'resolvedAt', 'resolutionReason', 'updatedAt'
+            ])
+          ) ||
+          // Action: Mark as spam
+          (
+            incoming().status == 'spam' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'spamReason', 'isGibberish', 'resolutionReason', 'updatedAt'
+            ])
+          ) ||
+          // Action: Administrative triage correction
+          (
+            existing().status != 'spam' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'incidentType', 'severity', 'priority', 'location',
+              'humanReviewRequired', 'reviewReasons', 'reviewExplanation', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(incidentId) && isAdmin();
+
+      // Master-gated PII subcollection for reporter details
+      match /private/{docId} {
+        allow get: if isValidId(incidentId) && isValidId(docId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isAdmin() || (
+          isSignedIn() && resource.data.ownerId == request.auth.uid
+        );
+        allow create: if isVerifiedUser() &&
+          isValidId(incidentId) &&
+          isValidId(docId) &&
+          isValidIncidentReporterPrivate(incoming()) &&
+          incoming().incidentId == incidentId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // Human Review Queue (linked to existing incident)
+    match /reviewQueue/{incidentId} {
+      allow get: if isValidId(incidentId) && (
+        isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(incidentId) &&
+        isValidReviewItem(incoming()) &&
+        incoming().incidentId == incidentId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/incidents/$(incidentId));
+      allow update: if isVerifiedUser() &&
+        isValidId(incidentId) &&
+        isValidReviewItem(incoming()) &&
+        incoming().incidentId == existing().incidentId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() && (
+          // Action: Start review
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'in_review' &&
+            incoming().reviewerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewerId', 'reviewerUid', 'updatedAt'
+            ])
+          ) ||
+          // Action: Complete / Escalate review
+          (
+            existing().status in ['pending', 'in_review'] &&
+            incoming().status in ['completed', 'escalated'] &&
+            incoming().reviewerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewerId', 'reviewerUid', 'decision', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(incidentId) && isAdmin();
+    }
+
+    // Append-only Compliance Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().logId == logId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,412 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly scoped non-PII user profile metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII subdocument belonging to a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "universityId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Incident": {
+      "title": "Incident",
+      "description": "Compact campus incident record without base64 blobs or reporter PII.",
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "incidentType": {
+          "type": "string",
+          "enum": ["theft", "harassment", "medical", "vandalism", "safety", "maintenance", "other"]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical", "urgent"]
+        },
+        "location": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unresolved", "resolved", "in_progress", "spam"]
+        },
+        "executionMode": {
+          "type": "string",
+          "enum": ["simulate", "execute"]
+        },
+        "anonymous": {
+          "type": "boolean"
+        },
+        "confidenceScore": {
+          "type": "number"
+        },
+        "overallScore": {
+          "type": "number"
+        },
+        "effectivenessRating": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "humanReviewRequired": {
+          "type": "boolean"
+        },
+        "reviewReasons": {
+          "type": "array",
+          "description": "Max 5 short escalation reason strings."
+        },
+        "reviewExplanation": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "immediateActions": {
+          "type": "array",
+          "description": "Max 6 compact immediate action descriptions."
+        },
+        "resolutionReason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "resolutionFeedback": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "resolvedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "spamReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "isGibberish": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "incidentId",
+        "ownerId",
+        "incidentType",
+        "severity",
+        "priority",
+        "location",
+        "description",
+        "status",
+        "executionMode",
+        "anonymous",
+        "confidenceScore",
+        "overallScore",
+        "effectivenessRating",
+        "humanReviewRequired",
+        "resolutionReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IncidentReporterPrivate": {
+      "title": "IncidentReporterPrivate",
+      "description": "Isolated reporter identity PII for a single incident.",
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "universityId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reporterRole": {
+          "type": "string",
+          "enum": ["student", "faculty", "staff", "visitor"]
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["incidentId", "ownerId", "reporterName", "reporterRole", "updatedAt"]
+    },
+    "ReviewQueueItem": {
+      "title": "ReviewQueueItem",
+      "description": "Human-in-the-loop review queue item referencing an incident.",
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "in_review", "completed", "escalated"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"]
+        },
+        "incidentType": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "descriptionSummary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Max 5 review reason strings."
+        },
+        "reviewerId": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reviewerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "decision": {
+          "type": "string",
+          "enum": ["approve", "escalate", "request_info"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "incidentId",
+        "ownerId",
+        "status",
+        "priority",
+        "incidentType",
+        "location",
+        "descriptionSummary",
+        "explanation",
+        "reasons",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only compliance and safety event log entry.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "complianceStatus": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "automated": {
+          "type": "boolean"
+        },
+        "policiesChecked": {
+          "type": "array",
+          "description": "Max 6 compliance policy labels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "ownerId",
+        "incidentId",
+        "action",
+        "complianceStatus",
+        "status",
+        "details",
+        "automated",
+        "policiesChecked",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator grant document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Read-only admin membership lookup keyed by user UID."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII profile document owned by userId."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII subcollection accessible only to owner or admin."
+    },
+    "/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/Incident" },
+      "description": "Compact campus incident records with PII separated into subcollection."
+    },
+    "/incidents/{incidentId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/IncidentReporterPrivate" },
+      "description": "Reporter identity PII strictly isolated by parent incident ownership or admin."
+    },
+    "/reviewQueue/{incidentId}": {
+      "schema": { "$ref": "#/entities/ReviewQueueItem" },
+      "description": "Human review queue entry linked to an existing incident document."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only compliance audit trail entries."
+    }
+  }
+}

@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { Search, CheckCircle2, ShieldAlert, Eye, X, Lock } from "lucide-react";
+import { useAuth } from "@/components/FirebaseProvider";
 import {
-  Search,
-  CheckCircle2,
-  ShieldAlert,
-  Eye,
-  X,
-} from "lucide-react";
-import apiClient from "@/lib/api";
+  FirestoreIncidentRecord,
+  fetchIncidentReporterPrivate,
+  fetchIncidents,
+  markIncidentSpamInFirestore,
+  resolveIncidentInFirestore,
+} from "@/lib/firestoreStore";
+import { BLUEPRINT_LIMITS } from "@/lib/incidentEngine";
 import {
   ErrorState,
   LoadingState,
@@ -23,34 +25,54 @@ import {
 } from "@/lib/utils";
 
 export default function IncidentHistoryPage() {
+  const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("all");
   const [severityFilter, setSeverityFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<any | null>(null);
+  const [selected, setSelected] = useState<FirestoreIncidentRecord | null>(null);
+  const [privateReporter, setPrivateReporter] = useState<Record<string, any> | null>(null);
   const [resolutionFeedback, setResolutionFeedback] = useState("");
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["incident-history", statusFilter, severityFilter],
+  const { data = [], isLoading, error, refetch } = useQuery({
+    queryKey: ["incident-history", user?.uid, isAdmin, statusFilter, severityFilter],
+    enabled: Boolean(user?.uid),
     queryFn: () =>
-      apiClient.getIncidentHistory(
-        100,
-        0,
-        statusFilter === "all" ? undefined : statusFilter,
-        severityFilter === "all" ? undefined : severityFilter
-      ),
+      fetchIncidents({
+        uid: user!.uid,
+        isAdmin,
+        statusFilter,
+        severityFilter,
+        limitCount: 100,
+      }),
   });
+
+  const openInspect = async (inc: FirestoreIncidentRecord) => {
+    setSelected(inc);
+    setResolutionFeedback("");
+    setPrivateReporter(null);
+    if (!inc.anonymous) {
+      const pii = await fetchIncidentReporterPrivate(inc.id).catch(() => null);
+      setPrivateReporter(pii);
+    }
+  };
 
   const resolveMutation = useMutation({
     mutationFn: ({ id, feedback }: { id: string; feedback: string }) =>
-      apiClient.resolveIncident(id, feedback, "Campus Safety Admin"),
-    onSuccess: (res) => {
-      toast.success(`Incident ${res.incident_id} marked as resolved.`);
+      resolveIncidentInFirestore({
+        incidentId: id,
+        uid: user!.uid,
+        resolvedBy: user!.displayName || user!.email || "Campus Safety Admin",
+        feedback,
+      }),
+    onSuccess: () => {
+      toast.success("Incident resolved and logged in Firestore.");
       setSelected(null);
       setResolutionFeedback("");
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["review-queue"] });
+      queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to resolve incident.");
@@ -59,12 +81,17 @@ export default function IncidentHistoryPage() {
 
   const spamMutation = useMutation({
     mutationFn: (id: string) =>
-      apiClient.markIncidentAsSpam(id, "Manual admin review", false),
+      markIncidentSpamInFirestore({
+        incidentId: id,
+        uid: user!.uid,
+        reason: "Manual admin review",
+      }),
     onSuccess: () => {
       toast.success("Incident flagged as spam.");
       setSelected(null);
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to mark as spam.");
@@ -72,7 +99,7 @@ export default function IncidentHistoryPage() {
   });
 
   if (isLoading) return <LoadingState message="Loading incident history..." />;
-  if (error || !data) {
+  if (error) {
     return (
       <ErrorState
         message={error instanceof Error ? error.message : "Unable to load history."}
@@ -82,13 +109,13 @@ export default function IncidentHistoryPage() {
   }
 
   const term = search.trim().toLowerCase();
-  const filtered = (data.incidents || []).filter((inc) => {
+  const filtered = data.filter((inc) => {
     if (!term) return true;
     return (
-      String(inc.id || "").toLowerCase().includes(term) ||
-      String(inc.description || "").toLowerCase().includes(term) ||
-      String(inc.location || "").toLowerCase().includes(term) ||
-      String(inc.incident_type || "").toLowerCase().includes(term)
+      inc.id.toLowerCase().includes(term) ||
+      inc.description.toLowerCase().includes(term) ||
+      inc.location.toLowerCase().includes(term) ||
+      inc.incidentType.toLowerCase().includes(term)
     );
   });
 
@@ -97,11 +124,12 @@ export default function IncidentHistoryPage() {
       <div>
         <h2 className="text-2xl font-bold">Incident History</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Search, inspect, resolve, or moderate all recorded campus incident submissions.
+          {isAdmin
+            ? "Admin view: inspect, resolve, or moderate all stored campus incident reports."
+            : "Member view: inspect your own submitted incident reports."}
         </p>
       </div>
 
-      {/* Filters */}
       <PageCard className="p-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-6 relative">
@@ -142,11 +170,10 @@ export default function IncidentHistoryPage() {
         </div>
       </PageCard>
 
-      {/* Table */}
       <PageCard className="overflow-hidden">
         <div className="px-5 py-3.5 border-b border-border text-xs text-muted-foreground">
           Showing <span className="font-semibold text-foreground">{filtered.length}</span> of{" "}
-          {data.total_count} incidents
+          {data.length} stored records
         </div>
 
         <div className="overflow-x-auto">
@@ -168,10 +195,8 @@ export default function IncidentHistoryPage() {
                 <tr key={inc.id} className="hover:bg-muted/30 transition-colors">
                   <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">{inc.id}</td>
                   <td className="py-3 px-4 max-w-xs">
-                    <div className="font-medium">{formatLabel(inc.incident_type)}</div>
-                    <div className="text-xs text-muted-foreground truncate">
-                      {inc.description}
-                    </div>
+                    <div className="font-medium">{formatLabel(inc.incidentType)}</div>
+                    <div className="text-xs text-muted-foreground truncate">{inc.description}</div>
                   </td>
                   <td className="py-3 px-4 text-muted-foreground whitespace-nowrap">
                     {inc.location}
@@ -188,19 +213,14 @@ export default function IncidentHistoryPage() {
                       className={statusBadgeClass(inc.status)}
                     />
                   </td>
-                  <td className="py-3 px-4 font-medium">
-                    {Math.round(inc.confidence_score || 0)}%
-                  </td>
+                  <td className="py-3 px-4 font-medium">{Math.round(inc.confidenceScore)}%</td>
                   <td className="py-3 px-4 text-xs text-muted-foreground whitespace-nowrap">
-                    {formatDateTime(inc.created_at)}
+                    {formatDateTime(inc.createdAt)}
                   </td>
                   <td className="py-3 px-4 text-right">
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelected(inc);
-                        setResolutionFeedback("");
-                      }}
+                      onClick={() => void openInspect(inc)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border hover:bg-muted text-xs font-medium"
                     >
                       <Eye className="h-3.5 w-3.5" />
@@ -221,7 +241,6 @@ export default function IncidentHistoryPage() {
         </div>
       </PageCard>
 
-      {/* Detail Modal */}
       {selected && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
           <div className="bg-card text-card-foreground border border-border rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
@@ -229,14 +248,13 @@ export default function IncidentHistoryPage() {
               <div>
                 <div className="text-xs font-mono text-muted-foreground">{selected.id}</div>
                 <h3 className="text-lg font-semibold mt-0.5">
-                  {formatLabel(selected.incident_type)} — {selected.location}
+                  {formatLabel(selected.incidentType)} — {selected.location}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setSelected(null)}
                 className="p-1.5 rounded-md hover:bg-muted text-muted-foreground"
-                aria-label="Close details"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -256,10 +274,6 @@ export default function IncidentHistoryPage() {
                   label={selected.anonymous ? "Anonymous" : "Identified"}
                   className="bg-muted text-foreground border-border"
                 />
-                <StatusBadge
-                  label={`Score: ${Math.round(selected.confidence_score || 0)}%`}
-                  className="bg-primary/10 text-primary border-primary/25"
-                />
               </div>
 
               <div>
@@ -271,54 +285,50 @@ export default function IncidentHistoryPage() {
                 </p>
               </div>
 
-              {selected.resolution_info && (
-                <div className="p-3.5 rounded-lg bg-success/10 border border-success/30">
+              {privateReporter && (
+                <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-1 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-primary">
+                    <Lock className="h-3.5 w-3.5" />
+                    Protected Reporter Details (/private subcollection)
+                  </div>
+                  <p>
+                    <strong>Name:</strong> {privateReporter.reporterName} • <strong>Role:</strong>{" "}
+                    {formatLabel(privateReporter.reporterRole)}
+                  </p>
+                  {privateReporter.universityId && (
+                    <p>
+                      <strong>University ID:</strong> {privateReporter.universityId}
+                    </p>
+                  )}
+                  {privateReporter.contact && (
+                    <p>
+                      <strong>Contact:</strong> {privateReporter.contact}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {selected.resolutionFeedback && (
+                <div className="p-3.5 rounded-lg bg-success/10 border border-success/30 text-xs">
                   <div className="font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
                     Resolution Record
                   </div>
-                  <p className="text-xs">
-                    Resolved by <strong>{selected.resolution_info.resolved_by}</strong> on{" "}
-                    {formatDateTime(selected.resolution_info.resolved_at)}
+                  <p>
+                    Resolved by <strong>{selected.resolvedBy || "Admin"}</strong>{" "}
+                    {selected.resolvedAt ? `on ${formatDateTime(selected.resolvedAt)}` : ""}
                   </p>
-                  <p className="mt-1">{selected.resolution_info.resolution_feedback}</p>
+                  <p className="mt-1">{selected.resolutionFeedback}</p>
                 </div>
               )}
 
-              {selected.evaluation_report && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Evaluation Summary
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    <div className="p-3 rounded-lg border border-border bg-background/60">
-                      <div className="text-xs text-muted-foreground">Overall Score</div>
-                      <div className="font-bold text-base">
-                        {selected.evaluation_report.overall_score ?? selected.confidence_score ?? "—"}
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-lg border border-border bg-background/60">
-                      <div className="text-xs text-muted-foreground">Rating</div>
-                      <div className="font-semibold text-base">
-                        {selected.evaluation_report.effectiveness_rating || "Good"}
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-lg border border-border bg-background/60">
-                      <div className="text-xs text-muted-foreground">Reported</div>
-                      <div className="font-medium text-xs mt-1">
-                        {formatDateTime(selected.created_at)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {selected.status !== "resolved" && selected.status !== "spam" && (
+              {isAdmin && selected.status !== "resolved" && selected.status !== "spam" && (
                 <div className="pt-2 border-t border-border space-y-3">
                   <label className="block text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     Administrative Resolution Feedback
                   </label>
                   <textarea
                     rows={3}
+                    maxLength={BLUEPRINT_LIMITS.resolutionFeedbackMax}
                     value={resolutionFeedback}
                     onChange={(e) => setResolutionFeedback(e.target.value)}
                     placeholder="Enter verification notes or closure actions..."

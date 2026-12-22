@@ -2,7 +2,6 @@ import express, { Request, Response } from 'express';
 import cors from 'cors';
 import path from 'path';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { store } from './server/store';
 import { processIncidentWorkflow } from './server/incidentWorkflow';
 
@@ -352,6 +351,7 @@ async function startServer() {
 
   // --- Vite Middleware for Development / Static serving for Production ---
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
