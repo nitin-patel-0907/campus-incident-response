@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/((?!assets/|api/|favicon\\.svg|og-image\\.svg).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-import { initializeApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider, onAuthStateChanged } from "firebase/auth";
-import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
+import { initializeApp, type FirebaseApp } from "firebase/app";
+import { getAuth, GoogleAuthProvider, onAuthStateChanged, type Auth } from "firebase/auth";
+import { doc, getDocFromServer, getFirestore, type Firestore } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
@@ -13,13 +13,34 @@ const firebaseConfig = {
 
 const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || undefined;
 
-export const isFirebaseConfigured = Boolean(
-  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId
+const REQUIRED_FIREBASE_ENV_KEYS = [
+  ["VITE_FIREBASE_API_KEY", firebaseConfig.apiKey],
+  ["VITE_FIREBASE_PROJECT_ID", firebaseConfig.projectId],
+  ["VITE_FIREBASE_APP_ID", firebaseConfig.appId],
+  ["VITE_FIREBASE_AUTH_DOMAIN", firebaseConfig.authDomain],
+] as const;
+
+export const missingFirebaseEnvVars = REQUIRED_FIREBASE_ENV_KEYS.filter(([, val]) => !val).map(
+  ([key]) => key
 );
 
-const app = initializeApp(firebaseConfig);
-export const db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
-export const auth = getAuth(app);
+export const isFirebaseConfigured = missingFirebaseEnvVars.length === 0;
+
+let app: FirebaseApp | null = null;
+let firestoreInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured) {
+  app = initializeApp(firebaseConfig);
+  firestoreInstance = firestoreDatabaseId
+    ? getFirestore(app, firestoreDatabaseId)
+    : getFirestore(app);
+  authInstance = getAuth(app);
+}
+
+// Guarded by FirebaseProvider: components that call db/auth only mount when isFirebaseConfigured is true.
+export const db = firestoreInstance as Firestore;
+export const auth = authInstance as Auth;
 export const googleProvider = new GoogleAuthProvider();
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || "")
@@ -60,13 +81,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: authInstance?.currentUser?.uid,
+      email: authInstance?.currentUser?.email,
+      emailVerified: authInstance?.currentUser?.emailVerified,
+      isAnonymous: authInstance?.currentUser?.isAnonymous,
+      tenantId: authInstance?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        authInstance?.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -80,11 +101,13 @@ export function handleFirestoreError(
 
 // Run connectivity probe once after auth resolves and only when signed in,
 // swallowing expected denials or offline noise silently.
-if (typeof window !== "undefined" && isFirebaseConfigured) {
-  const unsubscribe = onAuthStateChanged(auth, (user) => {
+if (typeof window !== "undefined" && isFirebaseConfigured && authInstance && firestoreInstance) {
+  const activeAuth = authInstance;
+  const activeDb = firestoreInstance;
+  const unsubscribe = onAuthStateChanged(activeAuth, (user) => {
     unsubscribe();
     if (!user) return;
-    getDocFromServer(doc(db, "test", "connection")).catch(() => {
+    getDocFromServer(doc(activeDb, "test", "connection")).catch(() => {
       // Silently ignore expected permission-denied / missing probe doc / offline states
     });
   });
