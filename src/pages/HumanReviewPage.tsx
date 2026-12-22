@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { UserCheck, Play, CheckCircle2, AlertTriangle, X } from "lucide-react";
+import { UserCheck, Play, CheckCircle2, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
   FirestoreReviewItem,
@@ -12,10 +12,27 @@ import {
 import { BLUEPRINT_LIMITS } from "@/lib/incidentEngine";
 import {
   ErrorState,
-  LoadingState,
   PageCard,
   StatusBadge,
+  TableSkeleton,
 } from "@/components/DashboardPrimitives";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   formatDateTime,
   formatLabel,
@@ -91,7 +108,7 @@ export default function HumanReviewPage() {
     },
   });
 
-  if (isLoading) return <LoadingState message="Loading human review queue..." />;
+  if (isLoading) return <TableSkeleton rows={4} />;
   if (error || !data) {
     return (
       <ErrorState
@@ -137,30 +154,32 @@ export default function HumanReviewPage() {
         </PageCard>
       </div>
 
-      <PageCard className="p-4 flex flex-wrap gap-3">
-        <select
-          value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          <option value="all">All Priorities</option>
-          <option value="urgent">Urgent</option>
-          <option value="high">High</option>
-          <option value="medium">Medium</option>
-          <option value="low">Low</option>
-        </select>
+      <PageCard className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <Select value={priorityFilter} onValueChange={setPriorityFilter}>
+          <SelectTrigger>
+            <SelectValue placeholder="All Priorities" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Priorities</SelectItem>
+            <SelectItem value="urgent">Urgent</SelectItem>
+            <SelectItem value="high">High</SelectItem>
+            <SelectItem value="medium">Medium</SelectItem>
+            <SelectItem value="low">Low</SelectItem>
+          </SelectContent>
+        </Select>
 
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          <option value="all">All Statuses</option>
-          <option value="pending">Pending</option>
-          <option value="in_review">In Review</option>
-          <option value="completed">Completed</option>
-          <option value="escalated">Escalated</option>
-        </select>
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger>
+            <SelectValue placeholder="All Statuses" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Statuses</SelectItem>
+            <SelectItem value="pending">Pending</SelectItem>
+            <SelectItem value="in_review">In Review</SelectItem>
+            <SelectItem value="completed">Completed</SelectItem>
+            <SelectItem value="escalated">Escalated</SelectItem>
+          </SelectContent>
+        </Select>
       </PageCard>
 
       <div className="space-y-4">
@@ -218,29 +237,30 @@ export default function HumanReviewPage() {
               {isAdmin && (
                 <div className="flex gap-2">
                   {item.status === "pending" && (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       disabled={startMutation.isPending}
                       onClick={() => startMutation.mutate(item.incidentId)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-border bg-background hover:bg-muted text-xs font-medium"
                     >
                       <Play className="h-3.5 w-3.5" />
                       Start Review
-                    </button>
+                    </Button>
                   )}
                   {(item.status === "pending" || item.status === "in_review") && (
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
                       onClick={() => {
                         setActiveItem(item);
                         setDecision("approve");
                         setNotes("");
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-90"
                     >
                       <UserCheck className="h-3.5 w-3.5" />
                       Complete Review
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
@@ -256,78 +276,69 @@ export default function HumanReviewPage() {
         )}
       </div>
 
-      {activeItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
-          <div className="bg-card text-card-foreground border border-border rounded-xl shadow-2xl max-w-lg w-full overflow-hidden">
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between">
-              <h3 className="text-base font-semibold">
-                Complete Review: {activeItem.incidentId}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveItem(null)}
-                className="p-1 rounded hover:bg-muted text-muted-foreground"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                  Review Decision
-                </label>
-                <select
-                  value={decision}
-                  onChange={(e) =>
-                    setDecision(e.target.value as "approve" | "escalate" | "request_info")
-                  }
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                >
-                  <option value="approve">Approve & Resolve</option>
-                  <option value="escalate">Escalate to Administration</option>
-                  <option value="request_info">Request Additional Details</option>
-                </select>
+      <Dialog open={Boolean(activeItem)} onOpenChange={(open) => !open && setActiveItem(null)}>
+        <DialogContent>
+          {activeItem && (
+            <>
+              <DialogHeader>
+                <DialogDescription className="font-mono">{activeItem.incidentId}</DialogDescription>
+                <DialogTitle>Complete Review Decision</DialogTitle>
+              </DialogHeader>
+              <div className="p-6 space-y-4">
+                <div className="space-y-1.5">
+                  <Label className="text-muted-foreground">Review Decision</Label>
+                  <Select
+                    value={decision}
+                    onValueChange={(val) =>
+                      setDecision(val as "approve" | "escalate" | "request_info")
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="approve">Approve & Resolve</SelectItem>
+                      <SelectItem value="escalate">Escalate to Administration</SelectItem>
+                      <SelectItem value="request_info">Request Additional Details</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="review-notes" className="text-muted-foreground">
+                    Reviewer Notes
+                  </Label>
+                  <Textarea
+                    id="review-notes"
+                    rows={4}
+                    maxLength={BLUEPRINT_LIMITS.notesMax}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Document verification findings and justification..."
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={() => setActiveItem(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={completeMutation.isPending}
+                    onClick={() =>
+                      completeMutation.mutate({
+                        incidentId: activeItem.incidentId,
+                        action: decision,
+                        reviewNotes: notes.trim() || `Completed with decision: ${decision}`,
+                      })
+                    }
+                  >
+                    {completeMutation.isPending ? "Saving..." : "Save Decision"}
+                  </Button>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-muted-foreground mb-1.5">
-                  Reviewer Notes
-                </label>
-                <textarea
-                  rows={4}
-                  maxLength={BLUEPRINT_LIMITS.notesMax}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Document verification findings and justification..."
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveItem(null)}
-                  className="px-3.5 py-2 rounded-lg border border-border text-sm hover:bg-muted"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={completeMutation.isPending}
-                  onClick={() =>
-                    completeMutation.mutate({
-                      incidentId: activeItem.incidentId,
-                      action: decision,
-                      reviewNotes: notes.trim() || `Completed with decision: ${decision}`,
-                    })
-                  }
-                  className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
-                >
-                  {completeMutation.isPending ? "Saving..." : "Save Decision"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

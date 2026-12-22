@@ -1,126 +1,51 @@
-export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+import {
+  ALLOWED_INCIDENT_TYPES,
+  ALLOWED_SEVERITIES,
+  BLUEPRINT_LIMITS,
+  ClassificationSource,
+  ImageHeuristicAnalysis,
+  IncidentClassificationResult,
+  IncidentType,
+  PriorityLevel,
+  SeverityLevel,
+  analyzeImageHeuristic,
+  clampStr,
+  classifyIncidentHeuristic,
+  detectSpam,
+} from "@/lib/heuristics";
 
-export const BLUEPRINT_LIMITS = {
-  idMax: 128,
-  displayNameMax: 120,
-  emailMax: 200,
-  universityIdMax: 64,
-  contactMax: 120,
-  locationMin: 2,
-  locationMax: 160,
-  descriptionMin: 5,
-  descriptionMax: 2000,
-  descriptionSummaryMax: 500,
-  explanationMax: 500,
-  resolutionReasonMax: 500,
-  resolutionFeedbackMax: 1000,
-  spamReasonMax: 300,
-  actionDetailsMax: 400,
-  notesMax: 1000,
-  listItemMax: 240,
-  reviewReasonsMax: 5,
-  immediateActionsMax: 6,
-  policiesCheckedMax: 6,
-} as const;
+export {
+  VALID_ID_REGEX,
+  BLUEPRINT_LIMITS,
+  ALLOWED_INCIDENT_TYPES,
+  ALLOWED_SEVERITIES,
+  ALLOWED_PRIORITIES,
+  ALLOWED_ROLES,
+  ALLOWED_CLASSIFICATION_SOURCES,
+  clampStr,
+  sanitizeId,
+  detectSpam,
+  classifyIncidentHeuristic,
+  analyzeImageHeuristic,
+} from "@/lib/heuristics";
 
-export const ALLOWED_INCIDENT_TYPES = [
-  "theft",
-  "harassment",
-  "medical",
-  "vandalism",
-  "safety",
-  "maintenance",
-  "other",
-] as const;
-
-export const ALLOWED_SEVERITIES = ["low", "medium", "high", "critical"] as const;
-export const ALLOWED_PRIORITIES = ["low", "medium", "high", "critical", "urgent"] as const;
-export const ALLOWED_ROLES = ["student", "faculty", "staff", "visitor"] as const;
-
-export type IncidentType = (typeof ALLOWED_INCIDENT_TYPES)[number];
-export type SeverityLevel = (typeof ALLOWED_SEVERITIES)[number];
-export type PriorityLevel = (typeof ALLOWED_PRIORITIES)[number];
-export type ReporterRole = (typeof ALLOWED_ROLES)[number];
-
-export function clampStr(val: string | undefined | null, maxLen: number): string {
-  return (val || "").trim().slice(0, maxLen);
-}
-
-export function sanitizeId(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, BLUEPRINT_LIMITS.idMax);
-  return cleaned || `ID-${Date.now()}`;
-}
-
-export interface SpamResult {
-  isSpam: boolean;
-  category: string;
-  reason: string;
-  confidence: number;
-}
-
-export function detectSpam(text: string): SpamResult {
-  const lower = text.toLowerCase().trim();
-  if (lower.length < 5) {
-    return {
-      isSpam: true,
-      category: "gibberish",
-      reason: "Report text is too short or lacks substantive incident information",
-      confidence: 0.95,
-    };
-  }
-  if (/(.)\1{5,}/.test(lower)) {
-    return {
-      isSpam: true,
-      category: "gibberish",
-      reason: "Report contains repetitive character sequences indicative of keyboard spam",
-      confidence: 0.98,
-    };
-  }
-  const gibberishKeywords = [
-    "asdfgh",
-    "qwertyui",
-    "zxcvbnm",
-    "lkjhgfds",
-    "testtesttest",
-    "blahblahblah",
-    "lorem ipsum",
-  ];
-  for (const kw of gibberishKeywords) {
-    if (lower.includes(kw)) {
-      return {
-        isSpam: true,
-        category: "gibberish",
-        reason: `Report contains nonsensical keyboard mash patterns ('${kw}')`,
-        confidence: 0.99,
-      };
-    }
-  }
-  const spamKeywords = [
-    "click here to win",
-    "crypto investment",
-    "buy cheap watches",
-    "free gift card",
-    "casino jackpot",
-    "viagra",
-  ];
-  for (const kw of spamKeywords) {
-    if (lower.includes(kw)) {
-      return {
-        isSpam: true,
-        category: "commercial_spam",
-        reason: `Report contains prohibited commercial solicitation keyword ('${kw}')`,
-        confidence: 0.98,
-      };
-    }
-  }
-  return { isSpam: false, category: "none", reason: "", confidence: 0 };
-}
+export type {
+  IncidentType,
+  SeverityLevel,
+  PriorityLevel,
+  ReporterRole,
+  ClassificationSource,
+  SpamResult,
+  IncidentClassificationResult,
+  ImageHeuristicAnalysis,
+} from "@/lib/heuristics";
 
 export interface ImageAnalysisResult {
   file_id: string;
   filename: string;
   content_type: string;
   size: number;
+  source: ClassificationSource;
   ai_analysis: {
     objects_detected: string[];
     scene_description: string;
@@ -138,36 +63,27 @@ export interface ImageAnalysisResult {
 }
 
 export function analyzeImageLocally(file: File): ImageAnalysisResult {
-  const filename = file.name.toLowerCase();
-  const aiKeywords = [
-    "ai-generated",
-    "synthetic",
-    "cgi",
-    "render",
-    "fake",
-    "abstract",
-    "wallpaper",
-    "digital-art",
-  ];
-  const isSynthetic = aiKeywords.some((kw) => filename.includes(kw));
-  const realWorldScore = isSynthetic ? 20.0 : 92.5;
-  const isRealWorld = realWorldScore > 50;
-  const authenticityScore = isRealWorld ? 94.0 : 25.0;
+  const heuristic = analyzeImageHeuristic(file.name);
+  return formatImageAnalysisResult(file, heuristic);
+}
 
+function formatImageAnalysisResult(
+  file: File,
+  analysis: ImageHeuristicAnalysis
+): ImageAnalysisResult {
+  const isRealWorld = Boolean(analysis.is_real_world_content);
+  const authenticityScore = Math.max(0, Math.min(100, Number(analysis.authenticity_score) || 0));
   return {
     file_id: `IMG-${Date.now()}`,
     filename: clampStr(file.name, 120) || "image",
     content_type: file.type || "image/unknown",
     size: file.size,
+    source: analysis.source,
     ai_analysis: {
-      objects_detected: isRealWorld
-        ? ["Campus Facility Scene", "Physical Artifacts", "Contextual Signage"]
-        : ["Abstract Pattern", "Synthetic Imagery"],
-      scene_description: isRealWorld
-        ? `Real-world campus location photo: ${file.name}`
-        : `Synthetic or abstract visual detected in ${file.name}. Verification flagged.`,
-      confidence: 91,
-      real_world_score: realWorldScore,
+      objects_detected: analysis.objects_detected,
+      scene_description: analysis.scene_description,
+      confidence: isRealWorld ? 90 : 75,
+      real_world_score: authenticityScore,
       is_real_world_content: isRealWorld,
       content_type: isRealWorld ? "real_world" : "non_real_world",
     },
@@ -176,8 +92,45 @@ export function analyzeImageLocally(file: File): ImageAnalysisResult {
       manipulation_detected: !isRealWorld,
       metadata_consistent: true,
     },
-    requires_human_review: !isRealWorld || authenticityScore < 80,
+    requires_human_review: Boolean(analysis.requires_human_review) || !isRealWorld || authenticityScore < 80,
   };
+}
+
+export async function analyzeImageWithAI(file: File): Promise<ImageAnalysisResult> {
+  try {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const res = await fetch("/api/v1/ai/analyze-image", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const data = (await res.json()) as Partial<ImageHeuristicAnalysis>;
+    if (
+      !Array.isArray(data.objects_detected) ||
+      typeof data.scene_description !== "string" ||
+      typeof data.is_real_world_content !== "boolean"
+    ) {
+      throw new Error("Invalid image analysis response shape");
+    }
+
+    return formatImageAnalysisResult(file, {
+      objects_detected: data.objects_detected.map((item) => clampStr(String(item), 120)),
+      scene_description: clampStr(data.scene_description, BLUEPRINT_LIMITS.explanationMax),
+      is_real_world_content: data.is_real_world_content,
+      authenticity_score:
+        typeof data.authenticity_score === "number" ? data.authenticity_score : 80,
+      requires_human_review: Boolean(data.requires_human_review),
+      source: data.source === "gemini" ? "gemini" : "heuristic_fallback",
+    });
+  } catch {
+    return analyzeImageLocally(file);
+  }
 }
 
 export interface IncidentDraftInput {
@@ -212,86 +165,36 @@ export interface AnalyzedIncidentPayload {
   reviewExplanation: string;
   immediateActions: string[];
   resolutionReason: string;
+  reasoningSummary: string;
+  isSpam: boolean;
+  spamReason: string;
+  source: ClassificationSource;
   categoryScores: Array<{ category: string; score: number }>;
   successRate: number;
   preparednessScore: number;
 }
 
-export function analyzeIncidentLocally(input: IncidentDraftInput): AnalyzedIncidentPayload {
+function buildAnalyzedPayload(
+  input: IncidentDraftInput,
+  classification: IncidentClassificationResult
+): AnalyzedIncidentPayload {
   const reportText = clampStr(input.report, BLUEPRINT_LIMITS.descriptionMax);
-  const lower = reportText.toLowerCase();
 
-  let incidentType: IncidentType = "safety";
-  if (ALLOWED_INCIDENT_TYPES.includes(input.incidentType as IncidentType)) {
-    incidentType = input.incidentType as IncidentType;
-  } else if (
-    lower.includes("theft") ||
-    lower.includes("stole") ||
-    lower.includes("laptop") ||
-    lower.includes("backpack") ||
-    lower.includes("rob")
-  ) {
-    incidentType = "theft";
-  } else if (
-    lower.includes("harass") ||
-    lower.includes("stalk") ||
-    lower.includes("threat") ||
-    lower.includes("assault")
-  ) {
-    incidentType = "harassment";
-  } else if (
-    lower.includes("medical") ||
-    lower.includes("injury") ||
-    lower.includes("unconscious") ||
-    lower.includes("seizure") ||
-    lower.includes("bleed")
-  ) {
-    incidentType = "medical";
-  } else if (
-    lower.includes("vandal") ||
-    lower.includes("graffiti") ||
-    lower.includes("broken window") ||
-    lower.includes("damage")
-  ) {
-    incidentType = "vandalism";
-  } else if (lower.includes("light") || lower.includes("repair") || lower.includes("printer")) {
-    incidentType = "maintenance";
-  }
+  const incidentType: IncidentType = ALLOWED_INCIDENT_TYPES.includes(
+    input.incidentType as IncidentType
+  )
+    ? (input.incidentType as IncidentType)
+    : classification.incidentType;
 
-  let severity: SeverityLevel = "low";
-  if (ALLOWED_SEVERITIES.includes(input.severity as SeverityLevel)) {
-    severity = input.severity as SeverityLevel;
-  } else if (
-    lower.includes("emergency") ||
-    lower.includes("weapon") ||
-    lower.includes("unconscious") ||
-    lower.includes("critical") ||
-    lower.includes("immediate danger")
-  ) {
-    severity = "critical";
-  } else if (
-    lower.includes("injury") ||
-    lower.includes("threat") ||
-    lower.includes("high") ||
-    lower.includes("assault")
-  ) {
-    severity = "high";
-  } else if (lower.includes("stolen") || lower.includes("broken") || lower.includes("medium")) {
-    severity = "medium";
-  }
+  const severity: SeverityLevel = ALLOWED_SEVERITIES.includes(input.severity as SeverityLevel)
+    ? (input.severity as SeverityLevel)
+    : classification.severity;
 
-  let location = clampStr(input.location, BLUEPRINT_LIMITS.locationMax);
-  if (!location || location === "Campus Grounds") {
-    if (lower.includes("library")) location = "Main Campus Library";
-    else if (lower.includes("dorm") || lower.includes("hall")) location = "Residence Hall A";
-    else if (lower.includes("cafeteria") || lower.includes("dining"))
-      location = "Student Union Dining Hall";
-    else if (lower.includes("parking") || lower.includes("lot")) location = "North Parking Deck";
-    else if (lower.includes("gym") || lower.includes("athletic")) location = "Recreation Center";
-    else if (lower.includes("lab") || lower.includes("science"))
-      location = "Science & Engineering Complex";
-    else location = "Campus Grounds";
-  }
+  const explicitLocation = clampStr(input.location, BLUEPRINT_LIMITS.locationMax);
+  const location =
+    explicitLocation && explicitLocation !== "Campus Grounds"
+      ? explicitLocation
+      : clampStr(classification.location, BLUEPRINT_LIMITS.locationMax) || "Campus Grounds";
 
   const incidentId = `INC-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
@@ -322,7 +225,7 @@ export function analyzeIncidentLocally(input: IncidentDraftInput): AnalyzedIncid
       )
     : "";
 
-  const confidenceScore = 90 + (incidentType === "theft" || incidentType === "medical" ? 4 : 1);
+  const confidenceScore = Math.max(0, Math.min(100, Math.round(classification.confidence)));
   const overallScore = humanReviewRequired ? 84 : 93;
   const status: "unresolved" | "resolved" = humanReviewRequired ? "unresolved" : "resolved";
 
@@ -333,7 +236,13 @@ export function analyzeIncidentLocally(input: IncidentDraftInput): AnalyzedIncid
   ];
 
   const priority: PriorityLevel =
-    severity === "critical" ? "urgent" : severity === "high" ? "high" : severity === "medium" ? "medium" : "low";
+    severity === "critical"
+      ? "urgent"
+      : severity === "high"
+      ? "high"
+      : severity === "medium"
+      ? "medium"
+      : "low";
 
   return {
     incidentId,
@@ -355,8 +264,12 @@ export function analyzeIncidentLocally(input: IncidentDraftInput): AnalyzedIncid
     resolutionReason: humanReviewRequired
       ? "Routed to Human Review Queue for administrative verification"
       : "Automated response and mitigation completed",
+    reasoningSummary: clampStr(classification.reasoningSummary, BLUEPRINT_LIMITS.explanationMax),
+    isSpam: classification.isSpam,
+    spamReason: clampStr(classification.spamReason, BLUEPRINT_LIMITS.spamReasonMax),
+    source: classification.source,
     categoryScores: [
-      { category: "Intake & Classification", score: 95 },
+      { category: "Intake & Classification", score: confidenceScore },
       { category: "Response Plan Formulation", score: 92 },
       { category: "Safety Policy Compliance", score: 98 },
       { category: "Execution Readiness", score: 89 },
@@ -364,4 +277,63 @@ export function analyzeIncidentLocally(input: IncidentDraftInput): AnalyzedIncid
     successRate: 94,
     preparednessScore: 95,
   };
+}
+
+export function analyzeIncidentHeuristic(input: IncidentDraftInput): AnalyzedIncidentPayload {
+  const classification = classifyIncidentHeuristic(input.report);
+  return buildAnalyzedPayload(input, classification);
+}
+
+export async function classifyIncident(input: IncidentDraftInput): Promise<AnalyzedIncidentPayload> {
+  // Fast local spam guard avoids unnecessary AI calls for trivial gibberish
+  const localSpam = detectSpam(input.report);
+  if (localSpam.isSpam) {
+    return buildAnalyzedPayload(input, {
+      ...classifyIncidentHeuristic(input.report),
+      isSpam: true,
+      spamReason: localSpam.reason,
+      confidence: Math.round(localSpam.confidence * 100),
+      source: "heuristic_fallback",
+    });
+  }
+
+  try {
+    const res = await fetch("/api/v1/ai/classify-incident", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reportText: input.report }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    const data = (await res.json()) as Partial<IncidentClassificationResult>;
+    if (
+      !ALLOWED_INCIDENT_TYPES.includes(data.incidentType as IncidentType) ||
+      !ALLOWED_SEVERITIES.includes(data.severity as SeverityLevel) ||
+      typeof data.location !== "string" ||
+      typeof data.isSpam !== "boolean"
+    ) {
+      throw new Error("Invalid classification response shape");
+    }
+
+    const validated: IncidentClassificationResult = {
+      incidentType: data.incidentType as IncidentType,
+      severity: data.severity as SeverityLevel,
+      location: clampStr(data.location, BLUEPRINT_LIMITS.locationMax) || "Campus Grounds",
+      isSpam: data.isSpam,
+      spamReason: clampStr(data.spamReason || "", BLUEPRINT_LIMITS.spamReasonMax),
+      confidence:
+        typeof data.confidence === "number" && Number.isFinite(data.confidence)
+          ? Math.max(0, Math.min(100, data.confidence))
+          : 85,
+      reasoningSummary: clampStr(data.reasoningSummary || "", BLUEPRINT_LIMITS.explanationMax),
+      source: data.source === "gemini" ? "gemini" : "heuristic_fallback",
+    };
+
+    return buildAnalyzedPayload(input, validated);
+  } catch {
+    return analyzeIncidentHeuristic(input);
+  }
 }

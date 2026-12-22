@@ -47,6 +47,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       try {
         let adminFlag =
           nextUser.emailVerified &&
+          Boolean(BOOTSTRAPPED_ADMIN_EMAIL) &&
           (nextUser.email || "").toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
 
         if (!adminFlag && nextUser.emailVerified) {
@@ -78,7 +79,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Google Sign-In failed.");
+      const msg = err instanceof Error ? err.message : "Google Sign-In failed.";
+      setAuthError(msg);
+      throw err;
     } finally {
       setSigningIn(false);
     }
@@ -105,6 +108,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used inside FirebaseProvider");

@@ -49,6 +49,7 @@ export interface FirestoreIncidentRecord {
   resolvedAt?: string;
   spamReason?: string;
   isGibberish?: boolean;
+  source?: "gemini" | "heuristic_fallback";
   created_at: string;
   createdAt: string;
   updatedAt: string;
@@ -123,6 +124,7 @@ function mapIncident(id: string, data: Record<string, any>): FirestoreIncidentRe
     resolvedAt: data.resolvedAt ? toIso(data.resolvedAt) : undefined,
     spamReason: data.spamReason,
     isGibberish: data.isGibberish,
+    source: data.source === "gemini" || data.source === "heuristic_fallback" ? data.source : undefined,
     created_at: createdIso,
     createdAt: createdIso,
     updatedAt: updatedIso,
@@ -268,6 +270,7 @@ export async function submitIncidentToFirestore(params: {
       reviewExplanation: clampStr(analyzed.reviewExplanation, BLUEPRINT_LIMITS.explanationMax),
       immediateActions: analyzed.immediateActions.slice(0, BLUEPRINT_LIMITS.immediateActionsMax),
       resolutionReason: clampStr(analyzed.resolutionReason, BLUEPRINT_LIMITS.resolutionReasonMax),
+      source: analyzed.source,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

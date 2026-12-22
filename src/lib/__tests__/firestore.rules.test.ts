@@ -21,6 +21,7 @@ describe("Firestore Security Rules Static Verification", () => {
   it("enforces verified email on writes and admin email checks", () => {
     expect(rules).toContain("request.auth.token.email_verified == true");
     expect(rules).toContain("exists(/databases/$(database)/documents/admins/$(request.auth.uid))");
+    expect(rules).not.toContain("nitinpatel7337@gmail.com");
   });
 
   it("covers all blueprint collections with match blocks", () => {

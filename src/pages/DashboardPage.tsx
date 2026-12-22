@@ -36,11 +36,12 @@ import {
 import {
   ChartLegend,
   ChartTooltip,
+  DashboardSkeleton,
   ErrorState,
-  LoadingState,
   PageCard,
   StatusBadge,
 } from "@/components/DashboardPrimitives";
+import { Button } from "@/components/ui/button";
 import {
   formatDateTime,
   formatLabel,
@@ -82,7 +83,7 @@ export default function DashboardPage() {
     }
   };
 
-  if (isLoading) return <LoadingState message="Loading campus safety dashboard..." />;
+  if (isLoading) return <DashboardSkeleton cards={5} />;
   if (error || !data) {
     return (
       <ErrorState
@@ -154,23 +155,22 @@ export default function DashboardPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           {stats.total_incidents === 0 && (
-            <button
+            <Button
               type="button"
+              variant="outline"
               disabled={seeding}
-              onClick={handleSeedSamples}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-border bg-card hover:bg-muted text-sm font-medium transition-colors"
+              onClick={() => void handleSeedSamples()}
             >
               <Database className="h-4 w-4 text-primary" />
               {seeding ? "Seeding..." : "Load Sample Incidents"}
-            </button>
+            </Button>
           )}
-          <Link
-            to="/report"
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity shrink-0"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            Report Incident
-          </Link>
+          <Button asChild>
+            <Link to="/report">
+              <FilePlus2 className="h-4 w-4" />
+              Report Incident
+            </Link>
+          </Button>
         </div>
       </div>
 

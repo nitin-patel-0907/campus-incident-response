@@ -22,7 +22,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'nitinpatel7337@gmail.com' ||
+        // TEMPORARY BOOTSTRAP — replace with your own email before deploying
+        request.auth.token.email == 'owner@example.edu' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -86,7 +87,7 @@ service cloud.firestore {
           'confidenceScore', 'overallScore', 'effectivenessRating',
           'humanReviewRequired', 'reviewReasons', 'reviewExplanation',
           'immediateActions', 'resolutionReason', 'resolutionFeedback',
-          'resolvedBy', 'resolvedAt', 'spamReason', 'isGibberish',
+          'resolvedBy', 'resolvedAt', 'spamReason', 'isGibberish', 'source',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.incidentId) &&
@@ -112,6 +113,7 @@ service cloud.firestore {
         (!('resolvedAt' in data) || data.resolvedAt is timestamp) &&
         (!('spamReason' in data) || isValidShortString(data.spamReason, 0, 300)) &&
         (!('isGibberish' in data) || data.isGibberish is bool) &&
+        (!('source' in data) || data.source in ['gemini', 'heuristic_fallback']) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -225,7 +227,7 @@ service cloud.firestore {
           isValidUserPrivateInfo(incoming()) &&
           incoming().uid == request.auth.uid &&
           incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/users/$(userId));
+          existsAfter(/databases/$(database)/documents/users/$(userId));
         allow update: if isVerifiedUser() &&
           isValidId(userId) &&
           isValidId(docId) &&

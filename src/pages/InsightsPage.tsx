@@ -17,18 +17,33 @@ import {
   CartesianGrid,
 } from "recharts";
 import { useAuth } from "@/components/FirebaseProvider";
-import { analyzeIncidentLocally } from "@/lib/incidentEngine";
+import { analyzeIncidentHeuristic } from "@/lib/incidentEngine";
 import {
   fetchInsightsFromFirestore,
   submitIncidentToFirestore,
 } from "@/lib/firestoreStore";
 import {
   ChartTooltip,
+  DashboardSkeleton,
   ErrorState,
-  LoadingState,
   PageCard,
   StatusBadge,
 } from "@/components/DashboardPrimitives";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 
 const SIMULATION_SCENARIOS: Record<
   string,
@@ -86,7 +101,7 @@ export default function InsightsPage() {
     mutationFn: async (scenarioKey: string) => {
       if (!user?.uid) throw new Error("Please sign in first.");
       const scenario = SIMULATION_SCENARIOS[scenarioKey] || SIMULATION_SCENARIOS.theft;
-      const analyzed = analyzeIncidentLocally({
+      const analyzed = analyzeIncidentHeuristic({
         report: scenario.report,
         executionMode: "simulate",
         incidentType: scenarioKey,
@@ -116,7 +131,7 @@ export default function InsightsPage() {
     },
   });
 
-  if (isLoading) return <LoadingState message="Loading analytics and evaluation insights..." />;
+  if (isLoading) return <DashboardSkeleton cards={4} />;
   if (error || !data) {
     return (
       <ErrorState
@@ -148,26 +163,29 @@ export default function InsightsPage() {
         </div>
 
         <PageCard className="p-2 flex flex-wrap items-center gap-2">
-          <select
-            value={selectedScenario}
-            onChange={(e) => setSelectedScenario(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            {Object.entries(SIMULATION_SCENARIOS).map(([key, val]) => (
-              <option key={key} value={key}>
-                {val.name}
-              </option>
-            ))}
-          </select>
-          <button
+          <div className="w-56">
+            <Select value={selectedScenario} onValueChange={setSelectedScenario}>
+              <SelectTrigger className="h-9">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(SIMULATION_SCENARIOS).map(([key, val]) => (
+                  <SelectItem key={key} value={key}>
+                    {val.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
             type="button"
+            size="sm"
             disabled={runSimulationMutation.isPending}
             onClick={() => runSimulationMutation.mutate(selectedScenario)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-60"
           >
             <Play className="h-3.5 w-3.5" />
             {runSimulationMutation.isPending ? "Running..." : "Run Simulation"}
-          </button>
+          </Button>
         </PageCard>
       </div>
 
@@ -182,7 +200,7 @@ export default function InsightsPage() {
           </div>
         </PageCard>
         <PageCard className="p-5">
-          <div className="text-xs text-muted-foreground uppercase">Autonomous Resolution</div>
+          <div className="text-xs text-muted-foreground uppercase">Automated Resolution</div>
           <div className="text-2xl font-bold font-sora mt-1">
             {insights.resolution.autonomous_resolution_rate}%
           </div>
@@ -210,119 +228,125 @@ export default function InsightsPage() {
         </PageCard>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <PageCard className="p-5">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-base font-semibold">Pipeline Evaluation Radar</h3>
+      <Tabs defaultValue="charts" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="charts">Performance & Activity</TabsTrigger>
+          <TabsTrigger value="policies">Hotspots & Policies</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="charts" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <PageCard className="p-5">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-base font-semibold">Pipeline Evaluation Radar</h3>
+                <p className="text-xs text-muted-foreground">
+                  Overall Score: {overview.overall_score}%
+                </p>
+              </div>
+              <Gauge className="h-5 w-5 text-primary" />
+            </div>
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <RadarChart data={overview.performance_metrics}>
+                  <PolarGrid stroke="hsl(var(--border))" />
+                  <PolarAngleAxis
+                    dataKey="subject"
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                  />
+                  <PolarRadiusAxis
+                    angle={30}
+                    domain={[0, 100]}
+                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                  />
+                  <Radar
+                    name="Score"
+                    dataKey="score"
+                    stroke="#0ea5e9"
+                    fill="#0ea5e9"
+                    fillOpacity={0.35}
+                  />
+                  <Tooltip content={<ChartTooltip valuePrefix="Score" />} />
+                </RadarChart>
+              </ResponsiveContainer>
+            </div>
+          </PageCard>
+
+          <PageCard className="p-5">
+            <div className="mb-4">
+              <h3 className="text-base font-semibold">Activity by Day of Week</h3>
               <p className="text-xs text-muted-foreground">
-                Overall Score: {overview.overall_score}%
+                {trends.period} • Anonymous rate: {trends.anonymous_reporting_rate}%
               </p>
             </div>
-            <Gauge className="h-5 w-5 text-primary" />
-          </div>
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <RadarChart data={overview.performance_metrics}>
-                <PolarGrid stroke="hsl(var(--border))" />
-                <PolarAngleAxis
-                  dataKey="subject"
-                  tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
-                />
-                <PolarRadiusAxis
-                  angle={30}
-                  domain={[0, 100]}
-                  tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
-                />
-                <Radar
-                  name="Score"
-                  dataKey="score"
-                  stroke="#0ea5e9"
-                  fill="#0ea5e9"
-                  fillOpacity={0.35}
-                />
-                <Tooltip content={<ChartTooltip valuePrefix="Score" />} />
-              </RadarChart>
-            </ResponsiveContainer>
-          </div>
-        </PageCard>
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={dayOfWeekData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                  <XAxis dataKey="day" stroke="hsl(var(--muted-foreground))" fontSize={12} />
+                  <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} allowDecimals={false} />
+                  <Tooltip content={<ChartTooltip valuePrefix="Incidents" />} />
+                  <Bar dataKey="incidents" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </PageCard>
+        </TabsContent>
 
-        <PageCard className="p-5">
-          <div className="mb-4">
-            <h3 className="text-base font-semibold">Activity by Day of Week</h3>
-            <p className="text-xs text-muted-foreground">
-              {trends.period} • Anonymous rate: {trends.anonymous_reporting_rate}%
-            </p>
-          </div>
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={dayOfWeekData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                <XAxis dataKey="day" stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} allowDecimals={false} />
-                <Tooltip content={<ChartTooltip valuePrefix="Incidents" />} />
-                <Bar dataKey="incidents" fill="#6366f1" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </PageCard>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <PageCard className="p-5 space-y-4">
-          <h3 className="text-base font-semibold">Location Hotspots</h3>
-          <div className="space-y-3">
-            {hotspotData.map((spot) => {
-              const max = hotspotData[0]?.count || 1;
-              return (
-                <div key={spot.location}>
-                  <div className="flex items-center justify-between text-xs mb-1">
-                    <span className="font-medium truncate pr-2">{spot.location}</span>
-                    <span className="font-semibold">{spot.count}</span>
+        <TabsContent value="policies" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <PageCard className="p-5 space-y-4">
+            <h3 className="text-base font-semibold">Location Hotspots</h3>
+            <div className="space-y-3">
+              {hotspotData.map((spot) => {
+                const max = hotspotData[0]?.count || 1;
+                return (
+                  <div key={spot.location}>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="font-medium truncate pr-2">{spot.location}</span>
+                      <span className="font-semibold">{spot.count}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full bg-primary rounded-full"
+                        style={{ width: `${Math.round((spot.count / max) * 100)}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-2 rounded-full bg-muted overflow-hidden">
-                    <div
-                      className="h-full bg-primary rounded-full"
-                      style={{ width: `${Math.round((spot.count / max) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-            {hotspotData.length === 0 && (
-              <p className="text-sm text-muted-foreground">No location data yet.</p>
-            )}
-          </div>
-        </PageCard>
+                );
+              })}
+              {hotspotData.length === 0 && (
+                <p className="text-sm text-muted-foreground">No location data yet.</p>
+              )}
+            </div>
+          </PageCard>
 
-        <PageCard className="p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-semibold">Policy Compliance Checklist</h3>
-            <StatusBadge
-              label={`${policies.compliance_rate}% Compliant`}
-              className="bg-success/15 text-emerald-700 dark:text-emerald-400 border-success/30"
-            />
-          </div>
-          <div className="space-y-2.5">
-            {policies.items.map((item) => (
-              <div
-                key={item.label}
-                className="flex items-start gap-2.5 p-3 rounded-lg border border-border bg-background/60"
-              >
-                {item.status ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-                ) : (
-                  <ShieldCheck className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
-                )}
-                <div>
-                  <div className="text-sm font-medium">{item.label}</div>
-                  <div className="text-xs text-muted-foreground">{item.description}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </PageCard>
-      </div>
+          <PageCard className="p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">Policy Compliance Checklist</h3>
+              <StatusBadge
+                label={`${policies.compliance_rate}% Compliant`}
+                className="bg-success/15 text-emerald-700 dark:text-emerald-400 border-success/30"
+              />
+            </div>
+            <Accordion type="multiple" defaultValue={policies.items.map((i) => i.label)}>
+              {policies.items.map((item) => (
+                <AccordionItem key={item.label} value={item.label}>
+                  <AccordionTrigger>
+                    <span className="flex items-center gap-2">
+                      {item.status ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <ShieldCheck className="h-4 w-4 text-amber-500 shrink-0" />
+                      )}
+                      {item.label}
+                    </span>
+                  </AccordionTrigger>
+                  <AccordionContent>{item.description}</AccordionContent>
+                </AccordionItem>
+              ))}
+            </Accordion>
+          </PageCard>
+        </TabsContent>
+      </Tabs>
 
       <PageCard className="p-5 space-y-4">
         <div className="flex items-center gap-2">

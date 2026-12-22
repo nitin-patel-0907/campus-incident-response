@@ -1,6 +1,6 @@
 {
   "name": "AI Campus Incident Response System",
-  "description": "AI-powered campus incident response and safety management system with real-time analytics, review queue, and workflow evaluation.",
+  "description": "Campus incident reporting and safety triage app using React, Cloud Firestore with split-PII security rules, and server-side Gemini classification with transparent heuristic fallback.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useTheme } from "next-themes";
+import { toast } from "sonner";
 import {
   ShieldCheck,
   LayoutDashboard,
@@ -14,8 +15,23 @@ import {
   X,
   LogOut,
   LogIn,
+  ChevronDown,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
+import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -29,7 +45,8 @@ const NAV_ITEMS = [
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { resolvedTheme, setTheme } = useTheme();
-  const { user, authReady, isAdmin, signingIn, authError, signInWithGoogle, signOutUser } = useAuth();
+  const { user, authReady, isAdmin, signingIn, authError, signInWithGoogle, signOutUser } =
+    useAuth();
   const location = useLocation();
 
   const currentNav = NAV_ITEMS.find((item) =>
@@ -38,6 +55,23 @@ export function AppLayout() {
 
   const toggleTheme = () => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
+  };
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Google Sign-In failed.");
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutUser();
+      toast.success("Signed out successfully.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to sign out.");
+    }
   };
 
   if (!authReady) {
@@ -69,15 +103,16 @@ export function AppLayout() {
               {authError}
             </div>
           )}
-          <button
+          <Button
             type="button"
+            size="lg"
             disabled={signingIn}
-            onClick={signInWithGoogle}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity"
+            onClick={() => void handleSignIn()}
+            className="w-full"
           >
             <LogIn className="h-4 w-4" />
             {signingIn ? "Signing in..." : "Sign in with Google"}
-          </button>
+          </Button>
           <p className="text-[11px] text-muted-foreground">
             FERPA, Clery Act, and Title IX policies enforce strict access isolation on every record.
           </p>
@@ -128,7 +163,8 @@ export function AppLayout() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-sidebar-border space-y-3">
+        <Separator className="bg-sidebar-border" />
+        <div className="p-4 space-y-3">
           <div className="text-xs">
             <div className="font-medium text-white truncate">
               {user.displayName || user.email}
@@ -137,14 +173,16 @@ export function AppLayout() {
               {isAdmin ? "Campus Safety Admin" : "Campus Member"}
             </div>
           </div>
-          <button
+          <Button
             type="button"
-            onClick={signOutUser}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-sidebar-border text-xs font-medium text-slate-200 hover:bg-sidebar-accent transition-colors"
+            variant="outline"
+            size="sm"
+            onClick={() => void handleSignOut()}
+            className="w-full border-sidebar-border bg-transparent text-slate-200 hover:bg-sidebar-accent hover:text-white"
           >
             <LogOut className="h-3.5 w-3.5" />
             Sign out
-          </button>
+          </Button>
         </div>
       </aside>
 
@@ -160,14 +198,16 @@ export function AppLayout() {
                 </div>
                 <span className="font-sora font-semibold text-sm text-white">AI For Safety</span>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => setMobileOpen(false)}
-                className="p-1.5 rounded-md text-slate-300 hover:bg-sidebar-accent hover:text-white"
+                className="text-slate-300 hover:bg-sidebar-accent hover:text-white"
                 aria-label="Close navigation"
               >
                 <X className="h-5 w-5" />
-              </button>
+              </Button>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1">
               {NAV_ITEMS.map((item) => {
@@ -193,15 +233,18 @@ export function AppLayout() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-sidebar-border">
-              <button
+            <Separator className="bg-sidebar-border" />
+            <div className="p-4">
+              <Button
                 type="button"
-                onClick={signOutUser}
-                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-sidebar-border text-xs font-medium text-slate-200 hover:bg-sidebar-accent"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleSignOut()}
+                className="w-full border-sidebar-border bg-transparent text-slate-200 hover:bg-sidebar-accent hover:text-white"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Sign out
-              </button>
+              </Button>
             </div>
           </aside>
         </div>
@@ -209,39 +252,73 @@ export function AppLayout() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 border-b border-border bg-card/80 backdrop-blur-sm sticky top-0 z-30 flex items-center justify-between px-4 sm:px-6 lg:px-8">
+        <header className="h-16 border-b border-border bg-card/80 backdrop-blur-sm sticky top-0 z-30 flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="icon"
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-border text-foreground hover:bg-muted"
+              className="lg:hidden"
               aria-label="Open navigation"
             >
               <Menu className="h-4 w-4" />
-            </button>
+            </Button>
             <h1 className="text-base sm:text-lg font-semibold truncate">
               {currentNav?.label || "Campus Incident Response"}
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-muted text-sm font-medium transition-colors"
-            aria-label="Toggle theme"
-          >
-            {resolvedTheme === "dark" ? (
-              <>
-                <Sun className="h-4 w-4 text-amber-400" />
-                <span className="hidden sm:inline">Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="h-4 w-4 text-slate-700" />
-                <span className="hidden sm:inline">Dark</span>
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={toggleTheme}
+                  aria-label="Toggle theme"
+                >
+                  {resolvedTheme === "dark" ? (
+                    <>
+                      <Sun className="h-4 w-4 text-amber-400" />
+                      <span className="hidden sm:inline">Light</span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="h-4 w-4 text-slate-700" />
+                      <span className="hidden sm:inline">Dark</span>
+                    </>
+                  )}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                Switch to {resolvedTheme === "dark" ? "light" : "dark"} theme
+              </TooltipContent>
+            </Tooltip>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="outline" size="sm" className="hidden sm:inline-flex">
+                  <span className="max-w-[140px] truncate">
+                    {user.displayName || user.email?.split("@")[0] || "Account"}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <div className="px-2.5 py-1.5 text-xs">
+                  <div className="font-medium truncate">{user.displayName || "Campus Member"}</div>
+                  <div className="text-muted-foreground truncate">{user.email}</div>
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => void handleSignOut()}>
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">

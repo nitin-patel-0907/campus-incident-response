@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Search, CheckCircle2, ShieldAlert, Eye, X, Lock } from "lucide-react";
+import { Search, CheckCircle2, ShieldAlert, Eye, Lock } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
   FirestoreIncidentRecord,
@@ -13,10 +13,27 @@ import {
 import { BLUEPRINT_LIMITS } from "@/lib/incidentEngine";
 import {
   ErrorState,
-  LoadingState,
   PageCard,
   StatusBadge,
+  TableSkeleton,
 } from "@/components/DashboardPrimitives";
+import { Button } from "@/components/ui/button";
+import { Input, Textarea } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   formatDateTime,
   formatLabel,
@@ -31,7 +48,7 @@ export default function IncidentHistoryPage() {
   const [severityFilter, setSeverityFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<FirestoreIncidentRecord | null>(null);
-  const [privateReporter, setPrivateReporter] = useState<Record<string, any> | null>(null);
+  const [privateReporter, setPrivateReporter] = useState<Record<string, unknown> | null>(null);
   const [resolutionFeedback, setResolutionFeedback] = useState("");
 
   const { data = [], isLoading, error, refetch } = useQuery({
@@ -98,7 +115,7 @@ export default function IncidentHistoryPage() {
     },
   });
 
-  if (isLoading) return <LoadingState message="Loading incident history..." />;
+  if (isLoading) return <TableSkeleton rows={6} />;
   if (error) {
     return (
       <ErrorState
@@ -134,38 +151,39 @@ export default function IncidentHistoryPage() {
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-6 relative">
             <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
+            <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by ID, location, type, or description..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+              className="pl-9"
             />
           </div>
           <div className="md:col-span-3">
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-            >
-              <option value="all">All Statuses</option>
-              <option value="resolved">Resolved</option>
-              <option value="unresolved">Unresolved</option>
-              <option value="spam">Spam</option>
-            </select>
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger>
+                <SelectValue placeholder="All Statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="resolved">Resolved</SelectItem>
+                <SelectItem value="unresolved">Unresolved</SelectItem>
+                <SelectItem value="spam">Spam</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div className="md:col-span-3">
-            <select
-              value={severityFilter}
-              onChange={(e) => setSeverityFilter(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-            >
-              <option value="all">All Severities</option>
-              <option value="critical">Critical</option>
-              <option value="high">High</option>
-              <option value="medium">Medium</option>
-              <option value="low">Low</option>
-            </select>
+            <Select value={severityFilter} onValueChange={setSeverityFilter}>
+              <SelectTrigger>
+                <SelectValue placeholder="All Severities" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Severities</SelectItem>
+                <SelectItem value="critical">Critical</SelectItem>
+                <SelectItem value="high">High</SelectItem>
+                <SelectItem value="medium">Medium</SelectItem>
+                <SelectItem value="low">Low</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
       </PageCard>
@@ -218,14 +236,15 @@ export default function IncidentHistoryPage() {
                     {formatDateTime(inc.createdAt)}
                   </td>
                   <td className="py-3 px-4 text-right">
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => void openInspect(inc)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border hover:bg-muted text-xs font-medium"
                     >
                       <Eye className="h-3.5 w-3.5" />
                       Inspect
-                    </button>
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -241,132 +260,139 @@ export default function IncidentHistoryPage() {
         </div>
       </PageCard>
 
-      {selected && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
-          <div className="bg-card text-card-foreground border border-border rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-border flex items-start justify-between gap-4">
-              <div>
-                <div className="text-xs font-mono text-muted-foreground">{selected.id}</div>
-                <h3 className="text-lg font-semibold mt-0.5">
+      <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
+        <DialogContent className="max-w-2xl">
+          {selected && (
+            <>
+              <DialogHeader>
+                <DialogDescription className="font-mono">{selected.id}</DialogDescription>
+                <DialogTitle className="text-lg">
                   {formatLabel(selected.incidentType)} — {selected.location}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                className="p-1.5 rounded-md hover:bg-muted text-muted-foreground"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+                </DialogTitle>
+              </DialogHeader>
 
-            <div className="p-6 overflow-y-auto space-y-5 text-sm">
-              <div className="flex flex-wrap gap-2">
-                <StatusBadge
-                  label={formatLabel(selected.severity)}
-                  className={severityBadgeClass(selected.severity)}
-                />
-                <StatusBadge
-                  label={formatLabel(selected.status)}
-                  className={statusBadgeClass(selected.status)}
-                />
-                <StatusBadge
-                  label={selected.anonymous ? "Anonymous" : "Identified"}
-                  className="bg-muted text-foreground border-border"
-                />
-              </div>
-
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
-                  Report Description
-                </div>
-                <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed">
-                  {selected.description}
-                </p>
-              </div>
-
-              {privateReporter && (
-                <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-1 text-xs">
-                  <div className="flex items-center gap-1.5 font-semibold text-primary">
-                    <Lock className="h-3.5 w-3.5" />
-                    Protected Reporter Details (/private subcollection)
-                  </div>
-                  <p>
-                    <strong>Name:</strong> {privateReporter.reporterName} • <strong>Role:</strong>{" "}
-                    {formatLabel(privateReporter.reporterRole)}
-                  </p>
-                  {privateReporter.universityId && (
-                    <p>
-                      <strong>University ID:</strong> {privateReporter.universityId}
-                    </p>
-                  )}
-                  {privateReporter.contact && (
-                    <p>
-                      <strong>Contact:</strong> {privateReporter.contact}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {selected.resolutionFeedback && (
-                <div className="p-3.5 rounded-lg bg-success/10 border border-success/30 text-xs">
-                  <div className="font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
-                    Resolution Record
-                  </div>
-                  <p>
-                    Resolved by <strong>{selected.resolvedBy || "Admin"}</strong>{" "}
-                    {selected.resolvedAt ? `on ${formatDateTime(selected.resolvedAt)}` : ""}
-                  </p>
-                  <p className="mt-1">{selected.resolutionFeedback}</p>
-                </div>
-              )}
-
-              {isAdmin && selected.status !== "resolved" && selected.status !== "spam" && (
-                <div className="pt-2 border-t border-border space-y-3">
-                  <label className="block text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Administrative Resolution Feedback
-                  </label>
-                  <textarea
-                    rows={3}
-                    maxLength={BLUEPRINT_LIMITS.resolutionFeedbackMax}
-                    value={resolutionFeedback}
-                    onChange={(e) => setResolutionFeedback(e.target.value)}
-                    placeholder="Enter verification notes or closure actions..."
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+              <div className="p-6 overflow-y-auto space-y-5 text-sm">
+                <div className="flex flex-wrap gap-2">
+                  <StatusBadge
+                    label={formatLabel(selected.severity)}
+                    className={severityBadgeClass(selected.severity)}
                   />
-                  <div className="flex flex-wrap gap-2 justify-end">
-                    <button
-                      type="button"
-                      disabled={spamMutation.isPending}
-                      onClick={() => spamMutation.mutate(selected.id)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-destructive/40 text-destructive hover:bg-destructive/10 text-xs font-medium"
-                    >
-                      <ShieldAlert className="h-4 w-4" />
-                      Mark as Spam
-                    </button>
-                    <button
-                      type="button"
-                      disabled={resolveMutation.isPending}
-                      onClick={() =>
-                        resolveMutation.mutate({
-                          id: selected.id,
-                          feedback:
-                            resolutionFeedback.trim() ||
-                            "Incident resolved after administrative verification.",
-                        })
+                  <StatusBadge
+                    label={formatLabel(selected.status)}
+                    className={statusBadgeClass(selected.status)}
+                  />
+                  <StatusBadge
+                    label={selected.anonymous ? "Anonymous" : "Identified"}
+                    className="bg-muted text-foreground border-border"
+                  />
+                  {selected.source && (
+                    <StatusBadge
+                      label={selected.source === "gemini" ? "Gemini AI" : "Heuristic Fallback"}
+                      className={
+                        selected.source === "gemini"
+                          ? "bg-primary/15 text-primary border-primary/30"
+                          : "bg-muted text-muted-foreground border-border"
                       }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-90"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      {resolveMutation.isPending ? "Saving..." : "Resolve Incident"}
-                    </button>
-                  </div>
+                    />
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                    Report Description
+                  </div>
+                  <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed">
+                    {selected.description}
+                  </p>
+                </div>
+
+                {privateReporter && (
+                  <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-1 text-xs">
+                    <div className="flex items-center gap-1.5 font-semibold text-primary">
+                      <Lock className="h-3.5 w-3.5" />
+                      Protected Reporter Details (/private subcollection)
+                    </div>
+                    <p>
+                      <strong>Name:</strong> {String(privateReporter.reporterName || "")} •{" "}
+                      <strong>Role:</strong> {formatLabel(String(privateReporter.reporterRole || ""))}
+                    </p>
+                    {Boolean(privateReporter.universityId) && (
+                      <p>
+                        <strong>University ID:</strong> {String(privateReporter.universityId)}
+                      </p>
+                    )}
+                    {Boolean(privateReporter.contact) && (
+                      <p>
+                        <strong>Contact:</strong> {String(privateReporter.contact)}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {selected.resolutionFeedback && (
+                  <div className="p-3.5 rounded-lg bg-success/10 border border-success/30 text-xs">
+                    <div className="font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
+                      Resolution Record
+                    </div>
+                    <p>
+                      Resolved by <strong>{selected.resolvedBy || "Admin"}</strong>{" "}
+                      {selected.resolvedAt ? `on ${formatDateTime(selected.resolvedAt)}` : ""}
+                    </p>
+                    <p className="mt-1">{selected.resolutionFeedback}</p>
+                  </div>
+                )}
+
+                {isAdmin && selected.status !== "resolved" && selected.status !== "spam" && (
+                  <div className="pt-3 border-t border-border space-y-3">
+                    <Label
+                      htmlFor="resolution-feedback"
+                      className="uppercase tracking-wide text-muted-foreground"
+                    >
+                      Administrative Resolution Feedback
+                    </Label>
+                    <Textarea
+                      id="resolution-feedback"
+                      rows={3}
+                      maxLength={BLUEPRINT_LIMITS.resolutionFeedbackMax}
+                      value={resolutionFeedback}
+                      onChange={(e) => setResolutionFeedback(e.target.value)}
+                      placeholder="Enter verification notes or closure actions..."
+                    />
+                    <div className="flex flex-wrap gap-2 justify-end">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={spamMutation.isPending}
+                        onClick={() => spamMutation.mutate(selected.id)}
+                      >
+                        <ShieldAlert className="h-4 w-4" />
+                        Mark as Spam
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={resolveMutation.isPending}
+                        onClick={() =>
+                          resolveMutation.mutate({
+                            id: selected.id,
+                            feedback:
+                              resolutionFeedback.trim() ||
+                              "Incident resolved after administrative verification.",
+                          })
+                        }
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        {resolveMutation.isPending ? "Saving..." : "Resolve Incident"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

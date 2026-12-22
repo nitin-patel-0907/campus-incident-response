@@ -154,6 +154,11 @@
         "isGibberish": {
           "type": "boolean"
         },
+        "source": {
+          "type": "string",
+          "enum": ["gemini", "heuristic_fallback"],
+          "description": "Indicates whether classification used live Gemini AI or rule-based fallback heuristics."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

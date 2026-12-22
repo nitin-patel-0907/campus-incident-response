@@ -1,37 +1,16 @@
-# ─────────────────────────────────────────────
-# Python
-# ─────────────────────────────────────────────
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-*.egg-info/
-dist/
-build/
-*.egg
-.venv/
-venv/
-env/
-.Python
-
-# ─────────────────────────────────────────────
-# Node / Frontend
-# ─────────────────────────────────────────────
+# Node / Vite
 node_modules/
-frontend/dist/
-frontend/.cache/
+dist/
 *.tsbuildinfo
 
-# ─────────────────────────────────────────────
-# Environment & Secrets
-# ─────────────────────────────────────────────
+# Environment & Local Firebase Config
 .env
 .env.local
 .env.*.local
+*.local
+firebase-applet-config.json
 
-# ─────────────────────────────────────────────
-# IDE / Editor
-# ─────────────────────────────────────────────
+# IDE / OS
 .vscode/
 .idea/
 *.swp
@@ -40,9 +19,7 @@ frontend/.cache/
 .DS_Store
 Thumbs.db
 
-# ─────────────────────────────────────────────
-# OS
-# ─────────────────────────────────────────────
+# Logs & Artifacts
 *.log
 *.pid
 *.seed

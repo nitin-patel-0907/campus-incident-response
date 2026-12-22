@@ -1,5 +1,8 @@
 import React from "react";
-import { cn } from "@/lib/utils";
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export function ChartTooltip({
   active,
@@ -64,16 +67,7 @@ export function StatusBadge({
   label: string;
   className?: string;
 }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap",
-        className
-      )}
-    >
-      {label}
-    </span>
-  );
+  return <Badge className={className}>{label}</Badge>;
 }
 
 export function PageCard({
@@ -83,23 +77,50 @@ export function PageCard({
   children: React.ReactNode;
   className?: string;
 }) {
+  return <Card className={className}>{children}</Card>;
+}
+
+export function DashboardSkeleton({ cards = 4 }: { cards?: number }) {
   return (
-    <div
-      className={cn(
-        "bg-card text-card-foreground border border-border rounded-xl shadow-sm",
-        className
-      )}
-    >
-      {children}
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-56" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        <Skeleton className="h-10 w-36 rounded-lg" />
+      </div>
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${
+          cards === 5 ? "xl:grid-cols-5" : "xl:grid-cols-4"
+        }`}
+      >
+        {Array.from({ length: cards }).map((_, i) => (
+          <Skeleton key={i} className="h-28 w-full rounded-xl" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Skeleton className="h-72 w-full rounded-xl" />
+        <Skeleton className="h-72 w-full rounded-xl" />
+      </div>
     </div>
   );
 }
 
-export function LoadingState({ message = "Loading data..." }: { message?: string }) {
+export function TableSkeleton({ rows = 6 }: { rows?: number }) {
   return (
-    <div className="flex flex-col items-center justify-center py-20 text-muted-foreground gap-3">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-      <p className="text-sm">{message}</p>
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <Skeleton className="h-7 w-48" />
+        <Skeleton className="h-4 w-72 max-w-full" />
+      </div>
+      <Skeleton className="h-16 w-full rounded-xl" />
+      <Card className="p-4 space-y-3">
+        <Skeleton className="h-8 w-full" />
+        {Array.from({ length: rows }).map((_, i) => (
+          <Skeleton key={i} className="h-12 w-full" />
+        ))}
+      </Card>
     </div>
   );
 }
@@ -116,13 +137,9 @@ export function ErrorState({
       <p className="text-destructive font-medium mb-2">Unable to load data</p>
       <p className="text-sm text-muted-foreground mb-4">{message}</p>
       {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity"
-        >
+        <Button type="button" onClick={onRetry}>
           Retry
-        </button>
+        </Button>
       )}
     </PageCard>
   );
