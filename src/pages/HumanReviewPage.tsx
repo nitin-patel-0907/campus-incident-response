@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { UserCheck, Play, CheckCircle2, AlertTriangle } from "lucide-react";
+import { UserCheck, Play, CheckCircle2, AlertTriangle, MapPin } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
   FirestoreReviewItem,
@@ -95,7 +95,7 @@ export default function HumanReviewPage() {
         notes: reviewNotes,
       }),
     onSuccess: () => {
-      toast.success("Review decision saved to Firestore.");
+      toast.success("Review decision saved.");
       setActiveItem(null);
       setNotes("");
       queryClient.invalidateQueries({ queryKey: ["review-queue"] });
@@ -122,71 +122,82 @@ export default function HumanReviewPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold">Human-in-the-Loop Review Queue</h2>
-        <p className="text-sm text-muted-foreground mt-1">
-          Verify elevated severity, sensitive harassment, and flagged media reports before closure.
+      <div className="space-y-1">
+        <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
+          Human Review Queue
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Verify high-severity, sensitive, or flagged reports before final resolution.
         </p>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <PageCard className="p-4">
-          <div className="text-xs text-muted-foreground uppercase tracking-wide">Total Items</div>
-          <div className="text-2xl font-bold font-sora mt-1">{summary?.total ?? 0}</div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <PageCard className="p-5">
+          <div className="text-xs font-medium text-muted-foreground">Total in Queue</div>
+          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
+            {summary?.total ?? 0}
+          </div>
         </PageCard>
-        <PageCard className="p-4">
-          <div className="text-xs text-muted-foreground uppercase tracking-wide">Urgent / High</div>
-          <div className="text-2xl font-bold font-sora text-destructive mt-1">
+        <PageCard className="p-5">
+          <div className="text-xs font-medium text-muted-foreground">Urgent / High</div>
+          <div className="text-[28px] font-bold tabular-nums text-[#8F2822] dark:text-[#F09A94] mt-1">
             {(summary?.urgent ?? 0) + (summary?.high ?? 0)}
           </div>
         </PageCard>
-        <PageCard className="p-4">
-          <div className="text-xs text-muted-foreground uppercase tracking-wide">Pending</div>
-          <div className="text-2xl font-bold font-sora text-amber-600 dark:text-amber-400 mt-1">
+        <PageCard className="p-5">
+          <div className="text-xs font-medium text-muted-foreground">Pending Review</div>
+          <div className="text-[28px] font-bold tabular-nums text-[#8C5B12] dark:text-[#F2C882] mt-1">
             {summary?.pending ?? 0}
           </div>
         </PageCard>
-        <PageCard className="p-4">
-          <div className="text-xs text-muted-foreground uppercase tracking-wide">Completed</div>
-          <div className="text-2xl font-bold font-sora text-emerald-600 dark:text-emerald-400 mt-1">
+        <PageCard className="p-5">
+          <div className="text-xs font-medium text-muted-foreground">Completed</div>
+          <div className="text-[28px] font-bold tabular-nums text-[#3A5D46] dark:text-[#B4D8BF] mt-1">
             {summary?.completed ?? 0}
           </div>
         </PageCard>
       </div>
 
-      <PageCard className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <Select value={priorityFilter} onValueChange={setPriorityFilter}>
-          <SelectTrigger>
-            <SelectValue placeholder="All Priorities" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Priorities</SelectItem>
-            <SelectItem value="urgent">Urgent</SelectItem>
-            <SelectItem value="high">High</SelectItem>
-            <SelectItem value="medium">Medium</SelectItem>
-            <SelectItem value="low">Low</SelectItem>
-          </SelectContent>
-        </Select>
+      <PageCard className="p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <div className="w-full sm:w-52">
+          <Select value={priorityFilter} onValueChange={setPriorityFilter}>
+            <SelectTrigger aria-label="Filter by priority">
+              <SelectValue placeholder="All Priorities" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Priorities</SelectItem>
+              <SelectItem value="urgent">Urgent</SelectItem>
+              <SelectItem value="high">High</SelectItem>
+              <SelectItem value="medium">Medium</SelectItem>
+              <SelectItem value="low">Low</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
 
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger>
-            <SelectValue placeholder="All Statuses" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Statuses</SelectItem>
-            <SelectItem value="pending">Pending</SelectItem>
-            <SelectItem value="in_review">In Review</SelectItem>
-            <SelectItem value="completed">Completed</SelectItem>
-            <SelectItem value="escalated">Escalated</SelectItem>
-          </SelectContent>
-        </Select>
+        <div className="w-full sm:w-52">
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger aria-label="Filter by status">
+              <SelectValue placeholder="All Statuses" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Statuses</SelectItem>
+              <SelectItem value="pending">Pending</SelectItem>
+              <SelectItem value="in_review">In Review</SelectItem>
+              <SelectItem value="completed">Completed</SelectItem>
+              <SelectItem value="escalated">Escalated</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </PageCard>
 
       <div className="space-y-4">
         {queue.map((item) => (
-          <PageCard key={item.incidentId} className="p-5 space-y-4">
+          <PageCard
+            key={item.incidentId}
+            className="p-5 sm:p-6 space-y-4 hover:shadow-card-hover transition-shadow"
+          >
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div className="space-y-1">
+              <div className="space-y-1.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs text-muted-foreground">{item.incidentId}</span>
                   <StatusBadge
@@ -198,44 +209,49 @@ export default function HumanReviewPage() {
                     className={statusBadgeClass(item.status)}
                   />
                 </div>
-                <h3 className="text-base font-semibold">
-                  {formatLabel(item.incidentType)} at {item.location}
+                <h3 className="text-base font-semibold text-foreground">
+                  {formatLabel(item.incidentType)} — {item.location}
                 </h3>
-                <p className="text-sm text-muted-foreground">{item.descriptionSummary}</p>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  {item.descriptionSummary}
+                </p>
               </div>
-              <div className="text-xs text-muted-foreground whitespace-nowrap">
+              <div className="text-xs text-muted-foreground whitespace-nowrap tabular-nums shrink-0">
                 {formatDateTime(item.created_at)}
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-muted/40 border border-border space-y-1.5">
+            <div className="p-4 rounded-lg bg-muted/40 border border-border space-y-1.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
-                Escalation Reasons
+                <AlertTriangle className="h-3.5 w-3.5 text-primary shrink-0" />
+                Escalation Summary
               </div>
-              <p className="text-xs text-muted-foreground">{item.explanation}</p>
+              <p className="text-xs text-muted-foreground leading-relaxed">{item.explanation}</p>
               {item.reasons.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {item.reasons.map((r, i) => (
-                    <span
-                      key={i}
-                      className="px-2 py-0.5 rounded bg-background border border-border text-[11px]"
-                    >
-                      {r}
-                    </span>
-                  ))}
+                <div className="text-[11px] text-foreground/80 pt-1">
+                  {item.reasons.join(" · ")}
                 </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-muted-foreground">
-                {item.reviewerId ? `Assigned to: ${item.reviewerId}` : "Unassigned"}
-                {item.notes ? ` • Notes: ${item.notes}` : ""}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="h-3 w-3 shrink-0" />
+                  {item.location}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{item.reviewerId ? `Assigned: ${item.reviewerId}` : "Unassigned"}</span>
+                {item.notes && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Notes: {item.notes}</span>
+                  </>
+                )}
               </div>
 
               {isAdmin && (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {item.status === "pending" && (
                     <Button
                       type="button"
@@ -269,9 +285,12 @@ export default function HumanReviewPage() {
         ))}
 
         {queue.length === 0 && (
-          <PageCard className="p-10 text-center text-muted-foreground">
-            <CheckCircle2 className="h-10 w-10 mx-auto mb-2 text-emerald-500/70" />
-            <p className="text-sm">No incidents match the current review queue filter.</p>
+          <PageCard className="p-12 text-center space-y-2">
+            <CheckCircle2 className="h-9 w-9 mx-auto text-success" />
+            <p className="text-sm font-semibold text-foreground">Review queue is clear</p>
+            <p className="text-xs text-muted-foreground">
+              No incidents match the selected priority or status filters.
+            </p>
           </PageCard>
         )}
       </div>
@@ -286,7 +305,7 @@ export default function HumanReviewPage() {
               </DialogHeader>
               <div className="p-6 space-y-4">
                 <div className="space-y-1.5">
-                  <Label className="text-muted-foreground">Review Decision</Label>
+                  <Label className="text-xs font-medium text-foreground">Review Decision</Label>
                   <Select
                     value={decision}
                     onValueChange={(val) =>
@@ -304,7 +323,7 @@ export default function HumanReviewPage() {
                   </Select>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="review-notes" className="text-muted-foreground">
+                  <Label htmlFor="review-notes" className="text-xs font-medium text-foreground">
                     Reviewer Notes
                   </Label>
                   <Textarea
@@ -316,7 +335,7 @@ export default function HumanReviewPage() {
                     placeholder="Document verification findings and justification..."
                   />
                 </div>
-                <div className="flex justify-end gap-2">
+                <div className="flex justify-end gap-2 pt-2">
                   <Button type="button" variant="outline" onClick={() => setActiveItem(null)}>
                     Cancel
                   </Button>

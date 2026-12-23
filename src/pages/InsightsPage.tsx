@@ -44,6 +44,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import { CHART_PALETTE } from "@/lib/utils";
 
 const SIMULATION_SCENARIOS: Record<
   string,
@@ -120,7 +121,7 @@ export default function InsightsPage() {
       return analyzed.incidentId;
     },
     onSuccess: (incidentId) => {
-      toast.success(`Simulation '${selectedScenario}' persisted as ${incidentId}.`);
+      toast.success(`Simulation '${selectedScenario}' saved as ${incidentId}.`);
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
@@ -135,7 +136,7 @@ export default function InsightsPage() {
   if (error || !data) {
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Could not load insights."}
+        message={error instanceof Error ? error.message : "Could not load analytics."}
         onRetry={() => refetch()}
       />
     );
@@ -154,18 +155,20 @@ export default function InsightsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold">Evaluation Insights & Simulation</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Live metrics computed directly from bounded Cloud Firestore queries.
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
+            Insights & Analytics
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Evaluation metrics, incident patterns, and scenario testing derived from stored records.
           </p>
         </div>
 
-        <PageCard className="p-2 flex flex-wrap items-center gap-2">
-          <div className="w-56">
+        <PageCard className="p-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          <div className="w-full sm:w-56">
             <Select value={selectedScenario} onValueChange={setSelectedScenario}>
-              <SelectTrigger className="h-9">
+              <SelectTrigger className="h-9" aria-label="Choose simulation scenario">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -189,61 +192,62 @@ export default function InsightsPage() {
         </PageCard>
       </div>
 
+      {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <PageCard className="p-5">
-          <div className="text-xs text-muted-foreground uppercase">Classification Accuracy</div>
-          <div className="text-2xl font-bold font-sora mt-1">
+          <div className="text-xs font-medium text-muted-foreground">Classification Accuracy</div>
+          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
             {insights.accuracy.overall_accuracy}%
           </div>
-          <div className="text-xs text-muted-foreground mt-1">
-            Severity prediction: {insights.accuracy.severity_prediction_accuracy}%
+          <div className="text-xs text-muted-foreground mt-1 tabular-nums">
+            Severity match: {insights.accuracy.severity_prediction_accuracy}%
           </div>
         </PageCard>
         <PageCard className="p-5">
-          <div className="text-xs text-muted-foreground uppercase">Automated Resolution</div>
-          <div className="text-2xl font-bold font-sora mt-1">
+          <div className="text-xs font-medium text-muted-foreground">Automated Triage Rate</div>
+          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
             {insights.resolution.autonomous_resolution_rate}%
           </div>
-          <div className="text-xs text-muted-foreground mt-1">
+          <div className="text-xs text-muted-foreground mt-1 tabular-nums">
             Human review rate: {insights.resolution.human_intervention_rate}%
           </div>
         </PageCard>
         <PageCard className="p-5">
-          <div className="text-xs text-muted-foreground uppercase">Avg Resolution Time</div>
-          <div className="text-2xl font-bold font-sora mt-1">
+          <div className="text-xs font-medium text-muted-foreground">Avg Resolution Time</div>
+          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
             {insights.resolution.avg_resolution_time_minutes} min
           </div>
-          <div className="text-xs text-muted-foreground mt-1">
+          <div className="text-xs text-muted-foreground mt-1 tabular-nums">
             First response: {insights.resolution.first_response_latency_seconds}s
           </div>
         </PageCard>
         <PageCard className="p-5">
-          <div className="text-xs text-muted-foreground uppercase">Spam Defense</div>
-          <div className="text-2xl font-bold font-sora mt-1">
+          <div className="text-xs font-medium text-muted-foreground">Low-Quality Submissions</div>
+          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
             {insights.spam_defense.total_spam_blocked}
           </div>
-          <div className="text-xs text-muted-foreground mt-1">
-            Gibberish flagged: {insights.spam_defense.gibberish_detected}
+          <div className="text-xs text-muted-foreground mt-1 tabular-nums">
+            Flagged as unclear: {insights.spam_defense.gibberish_detected}
           </div>
         </PageCard>
       </div>
 
       <Tabs defaultValue="charts" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="charts">Performance & Activity</TabsTrigger>
-          <TabsTrigger value="policies">Hotspots & Policies</TabsTrigger>
+          <TabsTrigger value="charts">Performance & Patterns</TabsTrigger>
+          <TabsTrigger value="policies">Location Hotspots & Policies</TabsTrigger>
         </TabsList>
 
         <TabsContent value="charts" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <PageCard className="p-5">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-start justify-between mb-4">
               <div>
-                <h3 className="text-base font-semibold">Pipeline Evaluation Radar</h3>
-                <p className="text-xs text-muted-foreground">
-                  Overall Score: {overview.overall_score}%
+                <h3 className="text-base font-semibold text-foreground">Response Evaluation Profile</h3>
+                <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
+                  Overall score: {overview.overall_score}%
                 </p>
               </div>
-              <Gauge className="h-5 w-5 text-primary" />
+              <Gauge className="h-5 w-5 text-primary shrink-0" />
             </div>
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -261,9 +265,10 @@ export default function InsightsPage() {
                   <Radar
                     name="Score"
                     dataKey="score"
-                    stroke="#0ea5e9"
-                    fill="#0ea5e9"
-                    fillOpacity={0.35}
+                    stroke={CHART_PALETTE.burntOrange}
+                    strokeWidth={2}
+                    fill={CHART_PALETTE.burntOrange}
+                    fillOpacity={0.25}
                   />
                   <Tooltip content={<ChartTooltip valuePrefix="Score" />} />
                 </RadarChart>
@@ -273,19 +278,36 @@ export default function InsightsPage() {
 
           <PageCard className="p-5">
             <div className="mb-4">
-              <h3 className="text-base font-semibold">Activity by Day of Week</h3>
-              <p className="text-xs text-muted-foreground">
-                {trends.period} • Anonymous rate: {trends.anonymous_reporting_rate}%
+              <h3 className="text-base font-semibold text-foreground">Incidents by Day of Week</h3>
+              <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
+                {trends.period} · Anonymous reporting: {trends.anonymous_reporting_rate}%
               </p>
             </div>
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dayOfWeekData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                  <XAxis dataKey="day" stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                  <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} allowDecimals={false} />
+                <BarChart data={dayOfWeekData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                  <XAxis
+                    dataKey="day"
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={12}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis
+                    stroke="hsl(var(--muted-foreground))"
+                    fontSize={12}
+                    allowDecimals={false}
+                    tickLine={false}
+                    axisLine={false}
+                  />
                   <Tooltip content={<ChartTooltip valuePrefix="Incidents" />} />
-                  <Bar dataKey="incidents" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                  <Bar
+                    dataKey="incidents"
+                    fill={CHART_PALETTE.mutedOlive}
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={44}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -294,19 +316,28 @@ export default function InsightsPage() {
 
         <TabsContent value="policies" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <PageCard className="p-5 space-y-4">
-            <h3 className="text-base font-semibold">Location Hotspots</h3>
-            <div className="space-y-3">
+            <div>
+              <h3 className="text-base font-semibold text-foreground">Campus Location Hotspots</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Areas with the highest number of recorded reports
+              </p>
+            </div>
+            <div className="space-y-4">
               {hotspotData.map((spot) => {
                 const max = hotspotData[0]?.count || 1;
                 return (
                   <div key={spot.location}>
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="font-medium truncate pr-2">{spot.location}</span>
-                      <span className="font-semibold">{spot.count}</span>
+                    <div className="flex items-center justify-between text-xs mb-1.5">
+                      <span className="font-medium text-foreground truncate pr-2">
+                        {spot.location}
+                      </span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {spot.count}
+                      </span>
                     </div>
                     <div className="h-2 rounded-full bg-muted overflow-hidden">
                       <div
-                        className="h-full bg-primary rounded-full"
+                        className="h-full bg-primary rounded-full transition-all duration-300"
                         style={{ width: `${Math.round((spot.count / max) * 100)}%` }}
                       />
                     </div>
@@ -314,33 +345,40 @@ export default function InsightsPage() {
                 );
               })}
               {hotspotData.length === 0 && (
-                <p className="text-sm text-muted-foreground">No location data yet.</p>
+                <p className="text-sm text-muted-foreground">No location data recorded yet.</p>
               )}
             </div>
           </PageCard>
 
           <PageCard className="p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Policy Compliance Checklist</h3>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-semibold text-foreground">Policy Compliance</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Safety, privacy, and audit requirements
+                </p>
+              </div>
               <StatusBadge
                 label={`${policies.compliance_rate}% Compliant`}
-                className="bg-success/15 text-emerald-700 dark:text-emerald-400 border-success/30"
+                className="bg-success/12 text-[#3A5D46] dark:text-[#B4D8BF] border-success/25 tabular-nums"
               />
             </div>
             <Accordion type="multiple" defaultValue={policies.items.map((i) => i.label)}>
               {policies.items.map((item) => (
                 <AccordionItem key={item.label} value={item.label}>
-                  <AccordionTrigger>
-                    <span className="flex items-center gap-2">
+                  <AccordionTrigger className="text-sm">
+                    <span className="flex items-center gap-2 text-left">
                       {item.status ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                        <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
                       ) : (
-                        <ShieldCheck className="h-4 w-4 text-amber-500 shrink-0" />
+                        <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
                       )}
                       {item.label}
                     </span>
                   </AccordionTrigger>
-                  <AccordionContent>{item.description}</AccordionContent>
+                  <AccordionContent className="text-xs text-muted-foreground">
+                    {item.description}
+                  </AccordionContent>
                 </AccordionItem>
               ))}
             </Accordion>
@@ -348,22 +386,19 @@ export default function InsightsPage() {
         </TabsContent>
       </Tabs>
 
-      <PageCard className="p-5 space-y-4">
+      <PageCard className="p-5 sm:p-6 space-y-4">
         <div className="flex items-center gap-2">
-          <Lightbulb className="h-5 w-5 text-amber-500" />
-          <h3 className="text-base font-semibold">Lessons Learned & Recommendations</h3>
+          <Lightbulb className="h-4 w-4 text-primary shrink-0" />
+          <h3 className="text-base font-semibold text-foreground">Key Takeaways & Recommendations</h3>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="divide-y divide-border md:divide-y-0 md:grid md:grid-cols-2 md:gap-6">
           {overview.lessons_learned.map((lesson) => (
-            <div
-              key={lesson.title}
-              className="p-4 rounded-lg border border-border bg-background/60 space-y-1.5"
-            >
+            <div key={lesson.title} className="py-3 md:py-0 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold">{lesson.title}</span>
+                <span className="text-sm font-semibold text-foreground">{lesson.title}</span>
                 <StatusBadge
-                  label={`Impact: ${lesson.impact}`}
-                  className="bg-primary/10 text-primary border-primary/25"
+                  label={`${lesson.impact} Impact`}
+                  className="bg-beige text-beige-foreground border-border"
                 />
               </div>
               <p className="text-xs text-muted-foreground leading-relaxed">{lesson.insight}</p>

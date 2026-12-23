@@ -18,22 +18,26 @@ export function ChartTooltip({
   if (!active || !payload || payload.length === 0) return null;
 
   return (
-    <div className="bg-card border border-border rounded-lg p-3 shadow-lg text-sm">
+    <div className="bg-card border border-border rounded-lg px-3.5 py-2.5 shadow-elevated text-xs">
       {label !== undefined && label !== "" && (
-        <p className="text-foreground font-medium mb-1">{label}</p>
+        <p className="text-foreground font-semibold mb-1.5">{label}</p>
       )}
-      {payload.map((entry, index) => (
-        <p key={index} className="text-foreground flex items-center gap-2">
-          {entry.color && (
-            <span
-              className="inline-block w-2.5 h-2.5 rounded-sm shrink-0"
-              style={{ backgroundColor: entry.color }}
-            />
-          )}
-          <span className="text-muted-foreground">{valuePrefix || entry.name}:</span>
-          <span className="font-semibold text-foreground">{entry.value}</span>
-        </p>
-      ))}
+      <div className="space-y-1">
+        {payload.map((entry, index) => (
+          <p key={index} className="text-foreground flex items-center justify-between gap-4">
+            <span className="flex items-center gap-2 text-muted-foreground">
+              {entry.color && (
+                <span
+                  className="inline-block w-2.5 h-2.5 rounded-sm shrink-0"
+                  style={{ backgroundColor: entry.color }}
+                />
+              )}
+              {valuePrefix || entry.name}
+            </span>
+            <span className="font-semibold tabular-nums text-foreground">{entry.value}</span>
+          </p>
+        ))}
+      </div>
     </div>
   );
 }
@@ -46,14 +50,14 @@ export function ChartLegend({
   if (!payload || payload.length === 0) return null;
 
   return (
-    <div className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs mt-2">
+    <div className="flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs mt-2">
       {payload.map((entry, index) => (
         <div key={index} className="flex items-center gap-2">
           <span
-            className="w-3 h-3 rounded-sm shrink-0"
+            className="w-2.5 h-2.5 rounded-sm shrink-0"
             style={{ backgroundColor: entry.color }}
           />
-          <span className="text-foreground">{entry.value}</span>
+          <span className="text-muted-foreground font-medium">{entry.value}</span>
         </div>
       ))}
     </div>
@@ -82,10 +86,10 @@ export function PageCard({
 
 export function DashboardSkeleton({ cards = 4 }: { cards?: number }) {
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-2">
-          <Skeleton className="h-7 w-56" />
+          <Skeleton className="h-7 w-60" />
           <Skeleton className="h-4 w-80 max-w-full" />
         </div>
         <Skeleton className="h-10 w-36 rounded-lg" />
@@ -109,7 +113,7 @@ export function DashboardSkeleton({ cards = 4 }: { cards?: number }) {
 
 export function TableSkeleton({ rows = 6 }: { rows?: number }) {
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-fade-in">
       <div className="space-y-2">
         <Skeleton className="h-7 w-48" />
         <Skeleton className="h-4 w-72 max-w-full" />
@@ -134,11 +138,11 @@ export function ErrorState({
 }) {
   return (
     <PageCard className="p-8 text-center">
-      <p className="text-destructive font-medium mb-2">Unable to load data</p>
-      <p className="text-sm text-muted-foreground mb-4">{message}</p>
+      <p className="text-destructive font-semibold mb-1.5">Unable to load data</p>
+      <p className="text-sm text-muted-foreground mb-5 max-w-md mx-auto">{message}</p>
       {onRetry && (
         <Button type="button" onClick={onRetry}>
-          Retry
+          Try Again
         </Button>
       )}
     </PageCard>

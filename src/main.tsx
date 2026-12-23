@@ -19,11 +19,18 @@ const queryClient = new QueryClient({
 
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
-    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
+    <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
       <FirebaseProvider>
         <QueryClientProvider client={queryClient}>
           <App />
-          <Toaster position="top-right" richColors closeButton />
+          <Toaster
+            position="top-right"
+            closeButton
+            toastOptions={{
+              className:
+                "!bg-card !text-foreground !border !border-border !shadow-elevated !font-sans",
+            }}
+          />
         </QueryClientProvider>
       </FirebaseProvider>
     </ThemeProvider>

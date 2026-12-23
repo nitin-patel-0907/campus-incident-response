@@ -8,7 +8,7 @@ import {
 import { doc, getDoc } from "firebase/firestore";
 import { AlertTriangle } from "lucide-react";
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
+  BOOTSTRAPPED_ADMIN_EMAILS,
   auth,
   db,
   googleProvider,
@@ -24,8 +24,7 @@ export const ADMIN_ACCESS_DENIED_MESSAGE =
 export async function resolveIsAdminForUser(targetUser: User): Promise<boolean> {
   let adminFlag =
     targetUser.emailVerified &&
-    Boolean(BOOTSTRAPPED_ADMIN_EMAIL) &&
-    (targetUser.email || "").toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+    BOOTSTRAPPED_ADMIN_EMAILS.includes((targetUser.email || "").toLowerCase());
 
   if (!adminFlag && targetUser.emailVerified) {
     const adminSnap = await getDoc(doc(db, "admins", targetUser.uid)).catch(() => null);
@@ -105,9 +104,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-6">
         <div className="max-w-lg w-full bg-card border border-border rounded-2xl p-8 shadow-xl space-y-5">
-          <div className="flex items-center gap-3 text-amber-500">
-            <AlertTriangle className="h-7 w-7 shrink-0" />
-            <h1 className="text-xl font-bold font-sora text-foreground">
+          <div className="flex items-center gap-3 text-primary">
+            <AlertTriangle className="h-6 w-6 shrink-0" />
+            <h1 className="text-xl font-bold text-foreground">
               Firebase Configuration Required
             </h1>
           </div>

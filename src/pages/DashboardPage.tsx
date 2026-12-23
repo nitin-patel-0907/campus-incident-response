@@ -12,6 +12,7 @@ import {
   ArrowRight,
   Activity,
   Database,
+  MapPin,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -43,13 +44,23 @@ import {
 } from "@/components/DashboardPrimitives";
 import { Button } from "@/components/ui/button";
 import {
+  CHART_PALETTE,
+  CHART_SERIES_COLORS,
   formatDateTime,
   formatLabel,
+  formatShortDate,
   severityBadgeClass,
+  severityColorHex,
   statusBadgeClass,
 } from "@/lib/utils";
 
-const PIE_COLORS = ["#0ea5e9", "#6366f1", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6"];
+const SEVERITY_RANK: Record<string, number> = {
+  critical: 4,
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
 
 export default function DashboardPage() {
   const { user, isAdmin } = useAuth();
@@ -100,11 +111,28 @@ export default function DashboardPage() {
     value: Number(value),
   }));
 
-  const severityOrder = ["low", "medium", "high", "critical"];
+  const severityOrder = ["critical", "high", "medium", "low"];
   const severityData = severityOrder.map((sev) => ({
     name: formatLabel(sev),
+    key: sev,
     incidents: Number(distributions?.severity?.[sev] || 0),
   }));
+
+  // Prioritize active & critical incidents first
+  const activePriority = [...recent_incidents]
+    .filter((inc) => inc.status === "unresolved" || inc.status === "in_progress")
+    .sort((a, b) => {
+      const rankDiff =
+        (SEVERITY_RANK[(b.severity || "").toLowerCase()] || 0) -
+        (SEVERITY_RANK[(a.severity || "").toLowerCase()] || 0);
+      if (rankDiff !== 0) return rankDiff;
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+
+  const resolvedTotal = distributions?.status?.resolved ?? stats.resolved;
+  const openTotal = distributions?.status?.unresolved ?? stats.in_progress;
+  const combinedTotal = Math.max(1, resolvedTotal + openTotal);
+  const resolvedPercent = Math.round((resolvedTotal / combinedTotal) * 100);
 
   const statCards = [
     {
@@ -112,48 +140,57 @@ export default function DashboardPage() {
       value: stats.total_incidents,
       change: trends.total_change,
       icon: Activity,
-      accent: "text-primary bg-primary/10 border-primary/20",
+      accent: "text-foreground bg-beige border-border",
+    },
+    {
+      label: "Active Incidents",
+      value: stats.in_progress,
+      change: stats.in_progress > 0 ? "Awaiting closure" : "Queue clear",
+      icon: Clock,
+      accent:
+        "text-[#8C5B12] dark:text-[#F2C882] bg-[#B87A1E]/12 border-[#B87A1E]/25",
+    },
+    {
+      label: "High / Critical",
+      value: stats.high_severity,
+      change: "Priority attention",
+      icon: AlertTriangle,
+      accent:
+        "text-[#8F2822] dark:text-[#F09A94] bg-[#A6322B]/10 border-[#A6322B]/25",
     },
     {
       label: "Resolved",
       value: stats.resolved,
       change: trends.resolved_change,
       icon: CheckCircle2,
-      accent: "text-emerald-600 dark:text-emerald-400 bg-success/10 border-success/20",
+      accent:
+        "text-[#3A5D46] dark:text-[#B4D8BF] bg-[#4F7A5D]/12 border-[#4F7A5D]/25",
     },
     {
-      label: "Open / Unresolved",
-      value: stats.in_progress,
-      change: "Active queue",
-      icon: Clock,
-      accent: "text-amber-600 dark:text-amber-400 bg-warning/10 border-warning/20",
-    },
-    {
-      label: "High / Critical",
-      value: stats.high_severity,
-      change: "Priority watch",
-      icon: AlertTriangle,
-      accent: "text-destructive bg-destructive/10 border-destructive/20",
-    },
-    {
-      label: "Avg Response Score",
+      label: "Avg Confidence",
       value: `${stats.avg_response_score}%`,
       change: trends.response_score_change,
       icon: TrendingUp,
-      accent: "text-sky-600 dark:text-sky-400 bg-sky-500/10 border-sky-500/20",
+      accent:
+        "text-[#9E4320] dark:text-[#F2AE8F] bg-[#C65D35]/12 border-[#C65D35]/25",
     },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold">Campus Safety Overview</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Persistent Cloud Firestore summary of incidents, triage scores, and policy compliance.
+      {/* Header & Contextual Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
+            Campus Safety Command Center
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {isAdmin
+              ? "Live overview of active campus incidents, triage priority, and resolution status."
+              : "Overview of your submitted reports, active status, and campus safety analytics."}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {stats.total_incidents === 0 && (
             <Button
               type="button"
@@ -162,7 +199,7 @@ export default function DashboardPage() {
               onClick={() => void handleSeedSamples()}
             >
               <Database className="h-4 w-4 text-primary" />
-              {seeding ? "Seeding..." : "Load Sample Incidents"}
+              {seeding ? "Loading..." : "Load Sample Incidents"}
             </Button>
           )}
           <Button asChild>
@@ -174,22 +211,27 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* KPI cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {statCards.map((card) => {
           const Icon = card.icon;
           return (
-            <PageCard key={card.label} className="p-5 flex flex-col justify-between gap-4">
+            <PageCard
+              key={card.label}
+              className="p-5 flex flex-col justify-between gap-3 hover:shadow-card-hover transition-shadow"
+            >
               <div className="flex items-start justify-between gap-3">
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                <span className="text-xs font-medium text-muted-foreground">
                   {card.label}
                 </span>
-                <div className={`p-2 rounded-lg border ${card.accent}`}>
+                <div className={`p-2 rounded-lg border shrink-0 ${card.accent}`}>
                   <Icon className="h-4 w-4" />
                 </div>
               </div>
               <div>
-                <div className="text-2xl font-bold font-sora">{card.value}</div>
+                <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground">
+                  {card.value}
+                </div>
                 <div className="text-xs text-muted-foreground mt-1">{card.change}</div>
               </div>
             </PageCard>
@@ -197,50 +239,199 @@ export default function DashboardPage() {
         })}
       </div>
 
-      {/* Charts grid */}
+      {/* Priority Active Incidents + Recent Activity */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <PageCard className="xl:col-span-7 overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-foreground">
+                Active Incident Priority Queue
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Open reports ordered by severity and recency
+              </p>
+            </div>
+            <Link
+              to={isAdmin ? "/admin" : "/history"}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
+            >
+              {isAdmin ? "Manage Queue" : "Track All"}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          <div className="divide-y divide-border flex-1">
+            {activePriority.slice(0, 5).map((inc) => (
+              <Link
+                key={inc.id}
+                to={isAdmin ? "/admin" : "/history"}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 hover:bg-muted/40 transition-colors"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-foreground">
+                      {formatLabel(inc.incident_type)}
+                    </span>
+                    <StatusBadge
+                      label={formatLabel(inc.severity)}
+                      className={severityBadgeClass(inc.severity)}
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground line-clamp-1">
+                    {inc.description}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3 w-3 shrink-0" />
+                      {inc.location}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{inc.id}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{formatShortDate(inc.created_at)}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <StatusBadge
+                    label={formatLabel(inc.status)}
+                    className={statusBadgeClass(inc.status)}
+                  />
+                </div>
+              </Link>
+            ))}
+
+            {activePriority.length === 0 && (
+              <div className="px-6 py-12 text-center space-y-2">
+                <CheckCircle2 className="h-9 w-9 mx-auto text-success" />
+                <p className="text-sm font-semibold text-foreground">No active incidents</p>
+                <p className="text-xs text-muted-foreground max-w-sm mx-auto">
+                  All recorded incidents are resolved or no reports have been submitted yet.
+                </p>
+              </div>
+            )}
+          </div>
+        </PageCard>
+
+        <PageCard className="xl:col-span-5 overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-foreground">
+                Recent Incident Activity
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Latest logged reports and resolution updates
+              </p>
+            </div>
+          </div>
+
+          <div className="divide-y divide-border flex-1">
+            {recent_incidents.slice(0, 5).map((inc) => (
+              <div key={inc.id} className="px-5 py-3.5 flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-medium text-foreground truncate">
+                    {formatLabel(inc.incident_type)} — {inc.location}
+                  </div>
+                  <div className="text-xs text-muted-foreground tabular-nums">
+                    {formatDateTime(inc.created_at)} · {Math.round(inc.confidence_score || 0)}% confidence
+                  </div>
+                </div>
+                <StatusBadge
+                  label={formatLabel(inc.status)}
+                  className={statusBadgeClass(inc.status)}
+                />
+              </div>
+            ))}
+
+            {recent_incidents.length === 0 && (
+              <div className="px-6 py-12 text-center text-xs text-muted-foreground">
+                Submitted reports and status updates will appear here.
+              </div>
+            )}
+          </div>
+
+          <div className="px-5 py-3.5 border-t border-border bg-muted/30">
+            <div className="flex items-center justify-between text-xs mb-2">
+              <span className="font-medium text-foreground">Response Status Overview</span>
+              <span className="tabular-nums text-muted-foreground">
+                {stats.total_incidents > 0 ? `${resolvedPercent}% resolved` : "No records yet"}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-border overflow-hidden flex">
+              <div
+                className="h-full bg-success transition-all duration-300"
+                style={{ width: `${stats.total_incidents > 0 ? resolvedPercent : 0}%` }}
+              />
+              <div
+                className="h-full bg-primary transition-all duration-300"
+                style={{
+                  width: `${stats.total_incidents > 0 ? Math.max(0, 100 - resolvedPercent) : 0}%`,
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground mt-2 tabular-nums">
+              <span>Resolved: {resolvedTotal}</span>
+              <span>Open: {openTotal}</span>
+            </div>
+          </div>
+        </PageCard>
+      </div>
+
+      {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <PageCard className="p-5 lg:col-span-2">
           <div className="mb-4">
-            <h3 className="text-base font-semibold">7-Day Incident Activity</h3>
-            <p className="text-xs text-muted-foreground">
-              Reported volume compared to resolved cases
+            <h3 className="text-base font-semibold text-foreground">7-Day Incident Trends</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Daily reported volume compared against resolved incidents
             </p>
           </div>
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={time_series} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+              <AreaChart data={time_series} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                 <defs>
-                  <linearGradient id="incFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0} />
+                  <linearGradient id="warmIncFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor={CHART_PALETTE.burntOrange} stopOpacity={0.28} />
+                    <stop offset="95%" stopColor={CHART_PALETTE.burntOrange} stopOpacity={0.02} />
                   </linearGradient>
-                  <linearGradient id="resFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                  <linearGradient id="warmResFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor={CHART_PALETTE.sageGreen} stopOpacity={0.26} />
+                    <stop offset="95%" stopColor={CHART_PALETTE.sageGreen} stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                <XAxis dataKey="name" stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} allowDecimals={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                <XAxis
+                  dataKey="name"
+                  stroke="hsl(var(--muted-foreground))"
+                  fontSize={12}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  stroke="hsl(var(--muted-foreground))"
+                  fontSize={12}
+                  allowDecimals={false}
+                  tickLine={false}
+                  axisLine={false}
+                />
                 <Tooltip content={<ChartTooltip />} />
                 <Legend content={<ChartLegend />} />
                 <Area
                   type="monotone"
                   dataKey="incidents"
-                  name="Incidents"
-                  stroke="#0ea5e9"
+                  name="Reported"
+                  stroke={CHART_PALETTE.burntOrange}
                   strokeWidth={2}
                   fillOpacity={1}
-                  fill="url(#incFill)"
+                  fill="url(#warmIncFill)"
                 />
                 <Area
                   type="monotone"
                   dataKey="resolved"
                   name="Resolved"
-                  stroke="#10b981"
+                  stroke={CHART_PALETTE.sageGreen}
                   strokeWidth={2}
                   fillOpacity={1}
-                  fill="url(#resFill)"
+                  fill="url(#warmResFill)"
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -249,13 +440,13 @@ export default function DashboardPage() {
 
         <PageCard className="p-5">
           <div className="mb-4">
-            <h3 className="text-base font-semibold">Incidents by Type</h3>
-            <p className="text-xs text-muted-foreground">Category breakdown</p>
+            <h3 className="text-base font-semibold text-foreground">Incidents by Type</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">Distribution across categories</p>
           </div>
           <div className="h-72 w-full">
             {typeData.length === 0 ? (
               <div className="h-full flex items-center justify-center text-sm text-muted-foreground text-center px-4">
-                No incident categories yet. Submit a report or load sample incidents.
+                No incident categories recorded yet.
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -266,12 +457,16 @@ export default function DashboardPage() {
                     nameKey="name"
                     cx="50%"
                     cy="45%"
-                    innerRadius={52}
-                    outerRadius={82}
-                    paddingAngle={3}
+                    innerRadius={54}
+                    outerRadius={84}
+                    paddingAngle={2}
+                    strokeWidth={0}
                   >
                     {typeData.map((entry, idx) => (
-                      <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                      <Cell
+                        key={entry.name}
+                        fill={CHART_SERIES_COLORS[idx % CHART_SERIES_COLORS.length]}
+                      />
                     ))}
                   </Pie>
                   <Tooltip content={<ChartTooltip />} />
@@ -283,32 +478,38 @@ export default function DashboardPage() {
         </PageCard>
       </div>
 
-      {/* Severity + Compliance */}
+      {/* Severity Distribution + Policy Compliance */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <PageCard className="p-5">
           <div className="mb-4">
-            <h3 className="text-base font-semibold">Severity Distribution</h3>
-            <p className="text-xs text-muted-foreground">Incident volume by urgency tier</p>
+            <h3 className="text-base font-semibold text-foreground">Severity Distribution</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Active and historical incidents by urgency tier
+            </p>
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={severityData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                <XAxis dataKey="name" stroke="hsl(var(--muted-foreground))" fontSize={12} />
-                <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} allowDecimals={false} />
+              <BarChart data={severityData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                <XAxis
+                  dataKey="name"
+                  stroke="hsl(var(--muted-foreground))"
+                  fontSize={12}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  stroke="hsl(var(--muted-foreground))"
+                  fontSize={12}
+                  allowDecimals={false}
+                  tickLine={false}
+                  axisLine={false}
+                />
                 <Tooltip content={<ChartTooltip valuePrefix="Incidents" />} />
-                <Bar dataKey="incidents" radius={[6, 6, 0, 0]}>
-                  {severityData.map((entry) => {
-                    const color =
-                      entry.name === "Critical"
-                        ? "#ef4444"
-                        : entry.name === "High"
-                        ? "#f97316"
-                        : entry.name === "Medium"
-                        ? "#f59e0b"
-                        : "#10b981";
-                    return <Cell key={entry.name} fill={color} />;
-                  })}
+                <Bar dataKey="incidents" radius={[6, 6, 0, 0]} maxBarSize={56}>
+                  {severityData.map((entry) => (
+                    <Cell key={entry.name} fill={severityColorHex(entry.key)} />
+                  ))}
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
@@ -318,29 +519,28 @@ export default function DashboardPage() {
         <PageCard className="p-5 flex flex-col">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <h3 className="text-base font-semibold">Policy Compliance</h3>
-              <p className="text-xs text-muted-foreground">
-                Institutional governance & safety checks
+              <h3 className="text-base font-semibold text-foreground">Policy Compliance</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Privacy, escalation, and audit safeguards
               </p>
             </div>
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-success/10 border border-success/30 text-emerald-700 dark:text-emerald-400">
-              <ShieldCheck className="h-4 w-4" />
-              <span className="text-sm font-bold">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-success/12 border border-success/25 text-[#3A5D46] dark:text-[#B4D8BF] shrink-0">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span className="text-xs font-bold tabular-nums">
                 {compliance.overall_score.overall_score}% ({compliance.overall_score.grade})
               </span>
             </div>
           </div>
 
-          <div className="space-y-3 flex-1">
+          <div className="divide-y divide-border flex-1">
             {compliance.policy_checks.map((check) => (
-              <div
-                key={check.policy}
-                className="p-3.5 rounded-lg border border-border bg-background/60"
-              >
+              <div key={check.policy} className="py-3.5 first:pt-1 last:pb-0">
                 <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="text-sm font-medium">{check.policy}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold">{check.score}%</span>
+                  <span className="text-sm font-medium text-foreground">{check.policy}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs font-semibold tabular-nums text-foreground">
+                      {check.score}%
+                    </span>
                     <StatusBadge
                       label={formatLabel(check.status)}
                       className={statusBadgeClass(check.status)}
@@ -350,7 +550,7 @@ export default function DashboardPage() {
                 <p className="text-xs text-muted-foreground">{check.description}</p>
                 <div className="mt-2 h-1.5 w-full rounded-full bg-muted overflow-hidden">
                   <div
-                    className="h-full bg-success rounded-full"
+                    className="h-full bg-success rounded-full transition-all duration-300"
                     style={{ width: `${Math.min(100, check.score)}%` }}
                   />
                 </div>
@@ -360,40 +560,45 @@ export default function DashboardPage() {
         </PageCard>
       </div>
 
-      {/* Recent Incidents */}
+      {/* Recent Incidents Table (Desktop) + Cards (Mobile) */}
       <PageCard className="overflow-hidden">
-        <div className="p-5 border-b border-border flex items-center justify-between gap-4">
+        <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-semibold">Recent Incidents</h3>
-            <p className="text-xs text-muted-foreground">Latest persistent records</p>
+            <h3 className="text-base font-semibold text-foreground">Recent Incidents</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">Latest stored campus records</p>
           </div>
           <Link
             to="/history"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
           >
-            View all
-            <ArrowRight className="h-4 w-4" />
+            View All History
+            <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+              <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
                 <th className="py-3 px-4">ID</th>
                 <th className="py-3 px-4">Type</th>
                 <th className="py-3 px-4">Location</th>
                 <th className="py-3 px-4">Severity</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Score</th>
-                <th className="py-3 px-4">Reported</th>
+                <th className="py-3 px-4 text-right">Confidence</th>
+                <th className="py-3 px-4 text-right">Reported</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {recent_incidents.slice(0, 6).map((inc) => (
-                <tr key={inc.id} className="hover:bg-muted/30 transition-colors">
-                  <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">{inc.id}</td>
-                  <td className="py-3 px-4 font-medium">{formatLabel(inc.incident_type)}</td>
+                <tr key={inc.id} className="hover:bg-muted/35 transition-colors">
+                  <td className="py-3 px-4 font-mono text-xs text-muted-foreground whitespace-nowrap">
+                    {inc.id}
+                  </td>
+                  <td className="py-3 px-4 font-medium text-foreground whitespace-nowrap">
+                    {formatLabel(inc.incident_type)}
+                  </td>
                   <td className="py-3 px-4 text-muted-foreground">{inc.location}</td>
                   <td className="py-3 px-4">
                     <StatusBadge
@@ -407,23 +612,58 @@ export default function DashboardPage() {
                       className={statusBadgeClass(inc.status)}
                     />
                   </td>
-                  <td className="py-3 px-4 font-medium">
+                  <td className="py-3 px-4 text-right font-medium tabular-nums text-foreground">
                     {Math.round(inc.confidence_score || 0)}%
                   </td>
-                  <td className="py-3 px-4 text-xs text-muted-foreground whitespace-nowrap">
+                  <td className="py-3 px-4 text-right text-xs text-muted-foreground tabular-nums whitespace-nowrap">
                     {formatDateTime(inc.created_at)}
                   </td>
                 </tr>
               ))}
               {recent_incidents.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-muted-foreground">
-                    No incidents stored yet. Submit a report or click Load Sample Incidents above.
+                  <td colSpan={7} className="py-10 text-center text-muted-foreground">
+                    No incidents stored yet. Submit a report or load sample incidents above.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-border">
+          {recent_incidents.slice(0, 6).map((inc) => (
+            <div key={inc.id} className="p-4 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-sm text-foreground">
+                    {formatLabel(inc.incident_type)}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">{inc.id}</div>
+                </div>
+                <StatusBadge
+                  label={formatLabel(inc.severity)}
+                  className={severityBadgeClass(inc.severity)}
+                />
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {inc.location} · {formatShortDate(inc.created_at)} ·{" "}
+                <span className="tabular-nums">{Math.round(inc.confidence_score || 0)}% confidence</span>
+              </div>
+              <div>
+                <StatusBadge
+                  label={formatLabel(inc.status)}
+                  className={statusBadgeClass(inc.status)}
+                />
+              </div>
+            </div>
+          ))}
+          {recent_incidents.length === 0 && (
+            <div className="p-8 text-center text-xs text-muted-foreground">
+              No incidents stored yet.
+            </div>
+          )}
         </div>
       </PageCard>
     </div>

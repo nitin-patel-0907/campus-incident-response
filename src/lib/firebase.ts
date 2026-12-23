@@ -43,9 +43,19 @@ export const db = firestoreInstance as Firestore;
 export const auth = authInstance as Auth;
 export const googleProvider = new GoogleAuthProvider();
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || "")
-  .trim()
-  .toLowerCase();
+export const BOOTSTRAPPED_ADMIN_EMAILS = Array.from(
+  new Set(
+    [
+      "nitinpatel7337@gmail.com",
+      "nkp.main8946@gmail.com",
+      ...(import.meta.env.VITE_ADMIN_EMAIL || "").split(","),
+    ]
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean)
+  )
+);
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = BOOTSTRAPPED_ADMIN_EMAILS[0] || "";
 
 export enum OperationType {
   CREATE = "create",

@@ -22,8 +22,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        // Bootstrap owner admin — or grant additional UIDs under /admins/{uid}
-        request.auth.token.email == 'nitinpatel7337@gmail.com' ||
+        // Bootstrap owner admins — or grant additional UIDs under /admins/{uid}
+        request.auth.token.email in ['nitinpatel7337@gmail.com', 'nkp.main8946@gmail.com'] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }

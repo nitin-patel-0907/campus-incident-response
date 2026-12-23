@@ -4,95 +4,117 @@
 
 @layer base {
   :root {
-    --background: 210 40% 98%;
-    --foreground: 222 47% 11%;
+    /* Warm ivory #F6F4EF background, soft white #FFFFFF surfaces, dark charcoal #292A26 text */
+    --background: 43 29% 95%;
+    --foreground: 75 5% 16%;
 
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
+    --card-foreground: 75 5% 16%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
+    --popover-foreground: 75 5% 16%;
 
-    --primary: 217 91% 45%;
-    --primary-foreground: 210 40% 98%;
+    /* Burnt orange accent (slightly darkened for >= 4.5:1 AA contrast with white text) */
+    --primary: 17 62% 45%;
+    --primary-foreground: 0 0% 100%;
 
-    --secondary: 210 32% 94%;
-    --secondary-foreground: 222 47% 11%;
+    /* Muted olive #85876A */
+    --olive: 64 12% 47%;
+    --olive-foreground: 0 0% 100%;
 
-    --muted: 210 32% 94%;
-    --muted-foreground: 215 16% 42%;
+    /* Warm beige #E9E2D6 */
+    --beige: 38 29% 88%;
+    --beige-foreground: 75 5% 16%;
 
-    --accent: 199 89% 42%;
-    --accent-foreground: 210 40% 98%;
+    --secondary: 38 29% 88%;
+    --secondary-foreground: 75 5% 16%;
 
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 210 40% 98%;
+    --muted: 40 22% 91%;
+    --muted-foreground: 52 3% 43%;
 
-    --warning: 38 92% 50%;
-    --warning-foreground: 26 83% 14%;
+    --accent: 38 29% 88%;
+    --accent-foreground: 75 5% 16%;
 
-    --success: 152 69% 38%;
+    /* Semantic emergency colors (zero blue/cyan/purple) */
+    --destructive: 3 59% 41%; /* Deep red #A6322B */
+    --destructive-foreground: 0 0% 100%;
+
+    --warning: 36 72% 42%; /* Amber #B87A1E */
+    --warning-foreground: 36 72% 14%;
+
+    --success: 139 21% 39%; /* Sage green #4F7A5D */
     --success-foreground: 0 0% 100%;
 
-    --border: 214 28% 88%;
-    --input: 214 28% 88%;
-    --ring: 217 91% 45%;
+    /* Soft warm grey #E7E2D8 */
+    --border: 40 22% 88%;
+    --input: 40 20% 85%;
+    --ring: 17 58% 49%;
 
     --radius: 0.625rem;
 
-    --sidebar-background: 222 47% 11%;
-    --sidebar-foreground: 210 40% 92%;
-    --sidebar-primary: 199 89% 48%;
-    --sidebar-primary-foreground: 222 47% 11%;
-    --sidebar-accent: 217 33% 18%;
-    --sidebar-accent-foreground: 210 40% 98%;
-    --sidebar-border: 217 33% 20%;
-    --sidebar-ring: 199 89% 48%;
+    /* Deep charcoal sidebar #262724 */
+    --sidebar-background: 80 4% 15%;
+    --sidebar-foreground: 43 21% 89%;
+    --sidebar-muted: 48 6% 62%;
+    --sidebar-primary: 17 58% 49%; /* #C65D35 */
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 72 5% 21%;
+    --sidebar-accent-foreground: 43 29% 96%;
+    --sidebar-border: 70 5% 22%;
+    --sidebar-ring: 17 58% 49%;
   }
 
   .dark {
-    --background: 222 47% 7%;
-    --foreground: 210 40% 96%;
+    /* Warm deep charcoal dark theme — zero navy/blue/slate */
+    --background: 80 5% 10%;
+    --foreground: 40 24% 93%;
 
-    --card: 222 40% 10%;
-    --card-foreground: 210 40% 96%;
+    --card: 75 6% 14%;
+    --card-foreground: 40 24% 93%;
 
-    --popover: 222 40% 10%;
-    --popover-foreground: 210 40% 96%;
+    --popover: 75 6% 14%;
+    --popover-foreground: 40 24% 93%;
 
-    --primary: 199 89% 52%;
-    --primary-foreground: 222 47% 8%;
+    --primary: 18 66% 57%;
+    --primary-foreground: 80 6% 10%;
 
-    --secondary: 217 33% 16%;
-    --secondary-foreground: 210 40% 96%;
+    --olive: 64 16% 56%;
+    --olive-foreground: 80 6% 10%;
 
-    --muted: 217 33% 16%;
-    --muted-foreground: 215 20% 65%;
+    --beige: 45 8% 20%;
+    --beige-foreground: 40 24% 93%;
 
-    --accent: 217 91% 60%;
-    --accent-foreground: 222 47% 8%;
+    --secondary: 72 6% 19%;
+    --secondary-foreground: 40 24% 93%;
 
-    --destructive: 0 72% 58%;
-    --destructive-foreground: 0 0% 100%;
+    --muted: 72 6% 18%;
+    --muted-foreground: 43 8% 64%;
 
-    --warning: 38 92% 55%;
-    --warning-foreground: 26 83% 10%;
+    --accent: 72 6% 20%;
+    --accent-foreground: 40 24% 93%;
 
-    --success: 152 69% 45%;
-    --success-foreground: 222 47% 8%;
+    --destructive: 5 64% 58%;
+    --destructive-foreground: 80 6% 10%;
 
-    --border: 217 33% 18%;
-    --input: 217 33% 20%;
-    --ring: 199 89% 52%;
+    --warning: 37 78% 58%;
+    --warning-foreground: 36 80% 12%;
 
-    --sidebar-background: 222 50% 6%;
-    --sidebar-foreground: 210 40% 92%;
-    --sidebar-primary: 199 89% 52%;
-    --sidebar-primary-foreground: 222 47% 8%;
-    --sidebar-accent: 217 33% 14%;
-    --sidebar-accent-foreground: 210 40% 98%;
-    --sidebar-border: 217 33% 16%;
-    --sidebar-ring: 199 89% 52%;
+    --success: 139 24% 54%;
+    --success-foreground: 80 6% 10%;
+
+    --border: 70 6% 22%;
+    --input: 70 6% 24%;
+    --ring: 18 66% 57%;
+
+    --sidebar-background: 80 7% 8%;
+    --sidebar-foreground: 43 21% 89%;
+    --sidebar-muted: 48 6% 58%;
+    --sidebar-primary: 18 66% 57%;
+    --sidebar-primary-foreground: 80 6% 10%;
+    --sidebar-accent: 72 5% 15%;
+    --sidebar-accent-foreground: 43 29% 96%;
+    --sidebar-border: 70 6% 17%;
+    --sidebar-ring: 18 66% 57%;
   }
 }
 
@@ -101,18 +123,57 @@
     @apply border-border;
   }
 
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   h1, h2, h3, h4 {
-    @apply font-sora tracking-tight;
+    @apply font-sans tracking-tight;
+    text-wrap: balance;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }
 
-/* Recharts tooltip styling for dark theme */
+/* Tabular numeral helper for metrics, timestamps, and tables */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle warm scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.45);
+}
+
+/* Recharts tooltip & legend styling harmonized with warm tokens */
 .recharts-tooltip-wrapper {
   color: hsl(var(--foreground)) !important;
+  outline: none !important;
 }
 
 .recharts-tooltip-wrapper .recharts-tooltip-label,
@@ -122,8 +183,7 @@
   color: hsl(var(--foreground)) !important;
 }
 
-/* Recharts legend styling for dark theme */
 .recharts-legend-wrapper,
 .recharts-legend-item-text {
-  color: hsl(var(--foreground)) !important;
+  color: hsl(var(--muted-foreground)) !important;
 }

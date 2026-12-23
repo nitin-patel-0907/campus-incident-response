@@ -11,6 +11,7 @@ import {
   Lock,
   RotateCcw,
   ShieldAlert,
+  MapPin,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
@@ -46,6 +47,7 @@ import {
 import {
   formatDateTime,
   formatLabel,
+  formatShortDate,
   severityBadgeClass,
   statusBadgeClass,
 } from "@/lib/utils";
@@ -152,7 +154,7 @@ export default function AdminPanelPage() {
         feedback: "Marked resolved from Admin Panel.",
       }),
     onSuccess: (_result, incidentId) => {
-      toast.success("Incident marked as resolved and logged in Firestore.");
+      toast.success("Incident marked as resolved.");
       setSelectedFallback((prev) =>
         prev && prev.id === incidentId ? { ...prev, status: "resolved" } : prev
       );
@@ -170,7 +172,7 @@ export default function AdminPanelPage() {
         reopenedBy: user!.displayName || user!.email || "Campus Safety Admin",
       }),
     onSuccess: (_result, incidentId) => {
-      toast.success("Incident reopened and logged in Firestore.");
+      toast.success("Incident reopened.");
       setSelectedFallback((prev) =>
         prev && prev.id === incidentId ? { ...prev, status: "unresolved" } : prev
       );
@@ -201,7 +203,7 @@ export default function AdminPanelPage() {
   });
 
   if (!authReady) {
-    return <DashboardSkeleton cards={4} />;
+    return <DashboardSkeleton cards={3} />;
   }
 
   if (!isAdmin) {
@@ -209,7 +211,7 @@ export default function AdminPanelPage() {
   }
 
   if (isLoading) {
-    return <DashboardSkeleton cards={4} />;
+    return <DashboardSkeleton cards={3} />;
   }
 
   if (error) {
@@ -230,25 +232,27 @@ export default function AdminPanelPage() {
 
   const statCards = [
     {
-      label: "Total",
+      label: "Total Records",
       value: totalCount,
       change: "Matching current filter",
       icon: Activity,
-      accent: "text-primary bg-primary/10 border-primary/20",
+      accent: "text-foreground bg-beige border-border",
     },
     {
       label: "Unresolved",
       value: unresolvedCount,
       change: "Awaiting resolution",
       icon: Clock,
-      accent: "text-amber-600 dark:text-amber-400 bg-warning/10 border-warning/20",
+      accent:
+        "text-[#8C5B12] dark:text-[#F2C882] bg-[#B87A1E]/12 border-[#B87A1E]/25",
     },
     {
       label: "Resolved",
       value: resolvedCount,
       change: "Closed complaints",
       icon: CheckCircle2,
-      accent: "text-emerald-600 dark:text-emerald-400 bg-success/10 border-success/20",
+      accent:
+        "text-[#3A5D46] dark:text-[#B4D8BF] bg-[#4F7A5D]/12 border-[#4F7A5D]/25",
     },
   ];
 
@@ -303,10 +307,12 @@ export default function AdminPanelPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold">Admin Panel</h2>
-        <p className="text-sm text-muted-foreground mt-1">
-          Centralized real-time admin view to inspect, export, resolve, reopen, or moderate campus incident complaints.
+      <div className="space-y-1">
+        <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
+          Admin Console
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Real-time incident management console to inspect, export, resolve, reopen, or moderate reports.
         </p>
       </div>
 
@@ -314,17 +320,19 @@ export default function AdminPanelPage() {
         {statCards.map((card) => {
           const Icon = card.icon;
           return (
-            <PageCard key={card.label} className="p-5 flex flex-col justify-between gap-4">
+            <PageCard key={card.label} className="p-5 flex flex-col justify-between gap-3">
               <div className="flex items-start justify-between gap-3">
-                <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                <span className="text-xs font-medium text-muted-foreground">
                   {card.label}
                 </span>
-                <div className={`p-2 rounded-lg border ${card.accent}`}>
+                <div className={`p-2 rounded-lg border shrink-0 ${card.accent}`}>
                   <Icon className="h-4 w-4" />
                 </div>
               </div>
               <div>
-                <div className="text-2xl font-bold font-sora">{card.value}</div>
+                <div className="text-[28px] font-bold tabular-nums text-foreground">
+                  {card.value}
+                </div>
                 <div className="text-xs text-muted-foreground mt-1">{card.change}</div>
               </div>
             </PageCard>
@@ -334,8 +342,8 @@ export default function AdminPanelPage() {
 
       <PageCard className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <span className="text-xs text-muted-foreground">
-          Showing <span className="font-semibold text-foreground">{data.length}</span> incident
-          {data.length === 1 ? "" : "s"}
+          Showing <span className="font-semibold text-foreground tabular-nums">{data.length}</span>{" "}
+          incident{data.length === 1 ? "" : "s"}
         </span>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
           <div className="w-full sm:w-52">
@@ -344,7 +352,7 @@ export default function AdminPanelPage() {
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="all">All Statuses</SelectItem>
                 <SelectItem value="unresolved">Unresolved</SelectItem>
                 <SelectItem value="resolved">Resolved</SelectItem>
                 <SelectItem value="spam">Spam</SelectItem>
@@ -365,10 +373,11 @@ export default function AdminPanelPage() {
       </PageCard>
 
       <PageCard className="overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+              <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
                 <th className="py-3 px-4">Type</th>
                 <th className="py-3 px-4">Severity</th>
                 <th className="py-3 px-4">Location</th>
@@ -382,31 +391,35 @@ export default function AdminPanelPage() {
                 <tr
                   key={inc.id}
                   onClick={() => openDetail(inc)}
-                  className="hover:bg-muted/30 transition-colors cursor-pointer"
+                  className="hover:bg-muted/35 transition-colors cursor-pointer"
                 >
-                  <td className="py-3 px-4 max-w-xs">
-                    <div className="font-medium">{formatLabel(inc.incidentType)}</div>
-                    <div className="text-xs font-mono text-muted-foreground truncate">{inc.id}</div>
+                  <td className="py-3.5 px-4 max-w-xs">
+                    <div className="font-semibold text-foreground">
+                      {formatLabel(inc.incidentType)}
+                    </div>
+                    <div className="text-xs font-mono text-muted-foreground truncate mt-0.5">
+                      {inc.id}
+                    </div>
                   </td>
-                  <td className="py-3 px-4">
+                  <td className="py-3.5 px-4">
                     <StatusBadge
                       label={formatLabel(inc.severity)}
                       className={severityBadgeClass(inc.severity)}
                     />
                   </td>
-                  <td className="py-3 px-4 text-muted-foreground whitespace-nowrap">
+                  <td className="py-3.5 px-4 text-muted-foreground whitespace-nowrap">
                     {inc.location}
                   </td>
-                  <td className="py-3 px-4 text-xs text-muted-foreground whitespace-nowrap">
+                  <td className="py-3.5 px-4 text-xs text-muted-foreground tabular-nums whitespace-nowrap">
                     {formatDateTime(inc.createdAt)}
                   </td>
-                  <td className="py-3 px-4">
+                  <td className="py-3.5 px-4">
                     <StatusBadge
                       label={formatLabel(inc.status)}
                       className={statusBadgeClass(inc.status)}
                     />
                   </td>
-                  <td className="py-3 px-4 text-right">
+                  <td className="py-3.5 px-4 text-right">
                     <div className="inline-flex flex-wrap justify-end gap-2">
                       <Button
                         type="button"
@@ -427,13 +440,69 @@ export default function AdminPanelPage() {
               ))}
               {data.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-muted-foreground">
+                  <td colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
                     No incidents match the selected status filter.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-border">
+          {data.map((inc) => (
+            <div
+              key={inc.id}
+              onClick={() => openDetail(inc)}
+              className="p-4 space-y-3 hover:bg-muted/35 transition-colors cursor-pointer"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-sm text-foreground">
+                    {formatLabel(inc.incidentType)}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">{inc.id}</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <StatusBadge
+                    label={formatLabel(inc.severity)}
+                    className={severityBadgeClass(inc.severity)}
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="h-3 w-3 shrink-0" />
+                  {inc.location} · {formatShortDate(inc.createdAt)}
+                </span>
+                <StatusBadge
+                  label={formatLabel(inc.status)}
+                  className={statusBadgeClass(inc.status)}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openDetail(inc);
+                  }}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  View
+                </Button>
+                {renderActionButtons(inc, true)}
+              </div>
+            </div>
+          ))}
+          {data.length === 0 && (
+            <div className="p-10 text-center text-xs text-muted-foreground">
+              No incidents match the selected status filter.
+            </div>
+          )}
         </div>
       </PageCard>
 
@@ -466,20 +535,20 @@ export default function AdminPanelPage() {
                     label={selectedIncident.source === "gemini" ? "Gemini AI" : "Heuristic Fallback"}
                     className={
                       selectedIncident.source === "gemini"
-                        ? "bg-primary/15 text-primary border-primary/30"
-                        : "bg-muted text-muted-foreground border-border"
+                        ? "bg-primary/12 text-primary border-primary/28"
+                        : "bg-beige text-beige-foreground border-border"
                     }
                   />
                   {typeof selectedIncident.confidenceScore === "number" && (
                     <StatusBadge
                       label={`Confidence: ${Math.round(selectedIncident.confidenceScore)}%`}
-                      className="bg-muted text-foreground border-border"
+                      className="bg-muted text-foreground border-border tabular-nums"
                     />
                   )}
                 </div>
 
                 <div>
-                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                  <div className="text-xs font-semibold text-muted-foreground mb-1.5">
                     Report Description
                   </div>
                   <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed whitespace-pre-wrap">
@@ -489,7 +558,7 @@ export default function AdminPanelPage() {
 
                 {selectedIncident.reviewExplanation && (
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                    <div className="text-xs font-semibold text-muted-foreground mb-1.5">
                       Review Explanation
                     </div>
                     <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed">
@@ -500,12 +569,14 @@ export default function AdminPanelPage() {
 
                 {selectedIncident.immediateActions.length > 0 && (
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                    <div className="text-xs font-semibold text-muted-foreground mb-1.5">
                       Immediate Actions
                     </div>
-                    <ul className="list-disc list-inside space-y-1 p-3.5 rounded-lg bg-muted/40 border border-border text-xs">
+                    <ul className="divide-y divide-border rounded-lg bg-muted/35 border border-border px-3.5 text-xs">
                       {selectedIncident.immediateActions.map((action, idx) => (
-                        <li key={idx}>{action}</li>
+                        <li key={idx} className="py-2 text-foreground/90">
+                          {action}
+                        </li>
                       ))}
                     </ul>
                   </div>
@@ -521,17 +592,17 @@ export default function AdminPanelPage() {
                         disabled={revealingReporter}
                         onClick={() => void handleRevealReporter(selectedIncident.id)}
                       >
-                        <Lock className="h-3.5 w-3.5" />
+                        <Lock className="h-3.5 w-3.5 text-primary" />
                         {revealingReporter ? "Loading Reporter Info..." : "Reveal Reporter Info"}
                       </Button>
                     ) : revealedReporter ? (
-                      <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-1 text-xs">
-                        <div className="flex items-center gap-1.5 font-semibold text-primary">
-                          <Lock className="h-3.5 w-3.5" />
-                          Protected Reporter Details (/private subcollection)
+                      <div className="p-3.5 rounded-lg bg-beige/45 border border-border space-y-1 text-xs">
+                        <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                          <Lock className="h-3.5 w-3.5 text-primary" />
+                          Protected Reporter Details
                         </div>
                         <p>
-                          <strong>Name:</strong> {String(revealedReporter.reporterName || "")} •{" "}
+                          <strong>Name:</strong> {String(revealedReporter.reporterName || "")} ·{" "}
                           <strong>Role:</strong> {formatLabel(String(revealedReporter.reporterRole || ""))}
                         </p>
                         {Boolean(revealedReporter.universityId) && (
@@ -553,7 +624,7 @@ export default function AdminPanelPage() {
                   </div>
                 )}
 
-                <div className="pt-3 border-t border-border flex flex-wrap justify-end gap-2">
+                <div className="pt-4 border-t border-border flex flex-wrap justify-end gap-2">
                   {renderActionButtons(selectedIncident, false)}
                 </div>
               </div>

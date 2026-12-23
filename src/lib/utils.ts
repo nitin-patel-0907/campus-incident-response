@@ -35,17 +35,54 @@ export function formatLabel(value?: string): string {
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/** Semantic warm chart palette — strictly zero blue/cyan/navy/purple */
+export const CHART_PALETTE = {
+  burntOrange: "#C65D35",
+  mutedOlive: "#85876A",
+  sageGreen: "#4F7A5D",
+  amber: "#B87A1E",
+  deepRed: "#A6322B",
+  warmTaupe: "#9E8B76",
+  terracottaSoft: "#D98A68",
+  warmBeige: "#D6CBB8",
+} as const;
+
+export const CHART_SERIES_COLORS = [
+  CHART_PALETTE.burntOrange,
+  CHART_PALETTE.mutedOlive,
+  CHART_PALETTE.amber,
+  CHART_PALETTE.sageGreen,
+  CHART_PALETTE.deepRed,
+  CHART_PALETTE.warmTaupe,
+];
+
+export function severityColorHex(severity?: string): string {
+  switch ((severity || "").toLowerCase()) {
+    case "critical":
+    case "urgent":
+      return CHART_PALETTE.deepRed;
+    case "high":
+      return CHART_PALETTE.burntOrange;
+    case "medium":
+      return CHART_PALETTE.amber;
+    case "low":
+      return CHART_PALETTE.mutedOlive;
+    default:
+      return CHART_PALETTE.warmTaupe;
+  }
+}
+
 export function severityBadgeClass(severity?: string): string {
   switch ((severity || "").toLowerCase()) {
     case "critical":
     case "urgent":
-      return "bg-destructive/15 text-destructive border-destructive/30";
+      return "bg-[#A6322B]/10 text-[#8F2822] dark:bg-[#D15A52]/18 dark:text-[#F09A94] border-[#A6322B]/25 dark:border-[#D15A52]/35";
     case "high":
-      return "bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30";
+      return "bg-[#C65D35]/12 text-[#9E4320] dark:bg-[#D97349]/18 dark:text-[#F2AE8F] border-[#C65D35]/28 dark:border-[#D97349]/35";
     case "medium":
-      return "bg-warning/15 text-amber-700 dark:text-amber-300 border-warning/30";
+      return "bg-[#B87A1E]/12 text-[#8C5B12] dark:bg-[#D99B3B]/18 dark:text-[#F2C882] border-[#B87A1E]/28 dark:border-[#D99B3B]/35";
     case "low":
-      return "bg-success/15 text-emerald-700 dark:text-emerald-400 border-success/30";
+      return "bg-[#85876A]/14 text-[#5A5C45] dark:bg-[#9E9F82]/20 dark:text-[#D5D6C3] border-[#85876A]/30 dark:border-[#9E9F82]/35";
     default:
       return "bg-muted text-muted-foreground border-border";
   }
@@ -57,18 +94,18 @@ export function statusBadgeClass(status?: string): string {
     case "completed":
     case "compliant":
     case "success":
-      return "bg-success/15 text-emerald-700 dark:text-emerald-400 border-success/30";
+      return "bg-[#4F7A5D]/12 text-[#3A5D46] dark:bg-[#6E9C7D]/20 dark:text-[#B4D8BF] border-[#4F7A5D]/28 dark:border-[#6E9C7D]/35";
     case "unresolved":
     case "pending":
     case "pending_review":
-      return "bg-warning/15 text-amber-700 dark:text-amber-300 border-warning/30";
+      return "bg-[#B87A1E]/12 text-[#8C5B12] dark:bg-[#D99B3B]/18 dark:text-[#F2C882] border-[#B87A1E]/28 dark:border-[#D99B3B]/35";
     case "in_progress":
     case "in_review":
-      return "bg-primary/15 text-primary border-primary/30";
+      return "bg-[#C65D35]/12 text-[#9E4320] dark:bg-[#D97349]/18 dark:text-[#F2AE8F] border-[#C65D35]/28 dark:border-[#D97349]/35";
     case "escalated":
     case "spam":
     case "error":
-      return "bg-destructive/15 text-destructive border-destructive/30";
+      return "bg-[#A6322B]/10 text-[#8F2822] dark:bg-[#D15A52]/18 dark:text-[#F09A94] border-[#A6322B]/25 dark:border-[#D15A52]/35";
     default:
       return "bg-muted text-muted-foreground border-border";
   }
