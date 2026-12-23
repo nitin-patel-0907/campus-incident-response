@@ -1,12 +1,14 @@
 import { User } from "firebase/auth";
 import {
   Timestamp,
+  type Unsubscribe,
   collection,
   deleteField,
   doc,
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -222,6 +224,34 @@ export async function fetchIncidents(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+export function subscribeToAllIncidents(
+  statusFilter: string,
+  callback: (rows: FirestoreIncidentRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = "incidents";
+  const q = query(collection(db, path), orderBy("createdAt", "desc"), limit(100));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      let rows = snap.docs.map((d) => mapIncident(d.id, d.data()));
+      rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      if (statusFilter && statusFilter !== "all") {
+        rows = rows.filter((r) => r.status === statusFilter);
+      }
+      callback(rows);
+    },
+    (err) => {
+      if (onError) {
+        onError(err);
+      } else {
+        console.error("Failed to subscribe to incidents:", err);
+      }
+    }
+  );
 }
 
 export async function fetchIncidentReporterPrivate(

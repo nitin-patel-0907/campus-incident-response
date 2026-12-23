@@ -1,21 +1,27 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Activity,
   CheckCircle2,
   Clock,
+  Download,
+  Eye,
+  Lock,
   RotateCcw,
   ShieldAlert,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
-  fetchIncidents,
+  FirestoreIncidentRecord,
+  fetchIncidentReporterPrivate,
   markIncidentSpamInFirestore,
   reopenIncidentInFirestore,
   resolveIncidentInFirestore,
+  subscribeToAllIncidents,
 } from "@/lib/firestoreStore";
+import { buildIncidentsCsv } from "@/lib/csvExport";
 import {
   DashboardSkeleton,
   ErrorState,
@@ -31,6 +37,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   formatDateTime,
   formatLabel,
   severityBadgeClass,
@@ -41,21 +54,89 @@ export default function AdminPanelPage() {
   const { user, authReady, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("all");
+  const [data, setData] = useState<FirestoreIncidentRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
-  const { data = [], isLoading, error, refetch } = useQuery({
-    queryKey: ["admin-panel", statusFilter],
-    enabled: Boolean(authReady && isAdmin && user?.uid),
-    queryFn: () =>
-      fetchIncidents({
-        uid: user!.uid,
-        isAdmin: true,
-        statusFilter,
-        limitCount: 100,
-      }),
-  });
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
+  const [selectedFallback, setSelectedFallback] = useState<FirestoreIncidentRecord | null>(null);
+  const [revealedReporter, setRevealedReporter] = useState<Record<string, unknown> | null>(null);
+  const [reporterChecked, setReporterChecked] = useState(false);
+  const [revealingReporter, setRevealingReporter] = useState(false);
 
-  const invalidateAdminQueries = () => {
-    queryClient.invalidateQueries({ queryKey: ["admin-panel"] });
+  useEffect(() => {
+    if (!authReady || !isAdmin || !user?.uid) {
+      return;
+    }
+
+    setIsLoading(true);
+    setError(null);
+
+    const unsubscribe = subscribeToAllIncidents(
+      statusFilter,
+      (rows) => {
+        setData(rows);
+        setIsLoading(false);
+        setError(null);
+      },
+      (err) => {
+        setError(err);
+        setIsLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [authReady, isAdmin, user?.uid, statusFilter, retryCount]);
+
+  const selectedIncident = selectedIncidentId
+    ? data.find((inc) => inc.id === selectedIncidentId) ?? selectedFallback
+    : null;
+
+  const openDetail = (inc: FirestoreIncidentRecord) => {
+    setSelectedIncidentId(inc.id);
+    setSelectedFallback(inc);
+    setRevealedReporter(null);
+    setReporterChecked(false);
+    setRevealingReporter(false);
+  };
+
+  const closeDetail = () => {
+    setSelectedIncidentId(null);
+    setSelectedFallback(null);
+    setRevealedReporter(null);
+    setReporterChecked(false);
+    setRevealingReporter(false);
+  };
+
+  const handleRevealReporter = async (incidentId: string) => {
+    setRevealingReporter(true);
+    try {
+      const pii = await fetchIncidentReporterPrivate(incidentId);
+      setRevealedReporter(pii);
+      setReporterChecked(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to load reporter details.");
+    } finally {
+      setRevealingReporter(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const csv = buildIncidentsCsv(data);
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `incidents-${statusFilter}-${dateStamp}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  };
+
+  const invalidateOtherQueries = () => {
     queryClient.invalidateQueries({ queryKey: ["incident-history"] });
     queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
     queryClient.invalidateQueries({ queryKey: ["review-queue"] });
@@ -70,9 +151,12 @@ export default function AdminPanelPage() {
         resolvedBy: user!.displayName || user!.email || "Campus Safety Admin",
         feedback: "Marked resolved from Admin Panel.",
       }),
-    onSuccess: () => {
+    onSuccess: (_result, incidentId) => {
       toast.success("Incident marked as resolved and logged in Firestore.");
-      invalidateAdminQueries();
+      setSelectedFallback((prev) =>
+        prev && prev.id === incidentId ? { ...prev, status: "resolved" } : prev
+      );
+      invalidateOtherQueries();
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to resolve incident.");
@@ -85,9 +169,12 @@ export default function AdminPanelPage() {
         incidentId,
         reopenedBy: user!.displayName || user!.email || "Campus Safety Admin",
       }),
-    onSuccess: () => {
+    onSuccess: (_result, incidentId) => {
       toast.success("Incident reopened and logged in Firestore.");
-      invalidateAdminQueries();
+      setSelectedFallback((prev) =>
+        prev && prev.id === incidentId ? { ...prev, status: "unresolved" } : prev
+      );
+      invalidateOtherQueries();
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to reopen incident.");
@@ -101,9 +188,12 @@ export default function AdminPanelPage() {
         uid: user!.uid,
         reason: "Marked as spam from Admin Panel",
       }),
-    onSuccess: () => {
+    onSuccess: (_result, incidentId) => {
       toast.success("Incident flagged as spam.");
-      invalidateAdminQueries();
+      setSelectedFallback((prev) =>
+        prev && prev.id === incidentId ? { ...prev, status: "spam" } : prev
+      );
+      invalidateOtherQueries();
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Failed to mark as spam.");
@@ -126,7 +216,7 @@ export default function AdminPanelPage() {
     return (
       <ErrorState
         message={error instanceof Error ? error.message : "Unable to load admin complaints list."}
-        onRetry={() => refetch()}
+        onRetry={() => setRetryCount((n) => n + 1)}
       />
     );
   }
@@ -162,12 +252,61 @@ export default function AdminPanelPage() {
     },
   ];
 
+  const renderActionButtons = (inc: FirestoreIncidentRecord, stopPropagation = false) => (
+    <>
+      {inc.status === "unresolved" && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={isAnyMutating}
+          onClick={(e) => {
+            if (stopPropagation) e.stopPropagation();
+            resolveMutation.mutate(inc.id);
+          }}
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          Mark Resolved
+        </Button>
+      )}
+      {inc.status === "resolved" && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={isAnyMutating}
+          onClick={(e) => {
+            if (stopPropagation) e.stopPropagation();
+            reopenMutation.mutate(inc.id);
+          }}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Reopen
+        </Button>
+      )}
+      {inc.status !== "spam" && (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={isAnyMutating}
+          onClick={(e) => {
+            if (stopPropagation) e.stopPropagation();
+            spamMutation.mutate(inc.id);
+          }}
+        >
+          <ShieldAlert className="h-3.5 w-3.5" />
+          Mark as Spam
+        </Button>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-6">
       <div>
         <h2 className="text-2xl font-bold">Admin Panel</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Centralized admin view to resolve, reopen, or moderate campus incident complaints.
+          Centralized real-time admin view to inspect, export, resolve, reopen, or moderate campus incident complaints.
         </p>
       </div>
 
@@ -198,18 +337,30 @@ export default function AdminPanelPage() {
           Showing <span className="font-semibold text-foreground">{data.length}</span> incident
           {data.length === 1 ? "" : "s"}
         </span>
-        <div className="w-full sm:w-52">
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger aria-label="Filter incidents by status">
-              <SelectValue placeholder="All" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All</SelectItem>
-              <SelectItem value="unresolved">Unresolved</SelectItem>
-              <SelectItem value="resolved">Resolved</SelectItem>
-              <SelectItem value="spam">Spam</SelectItem>
-            </SelectContent>
-          </Select>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <div className="w-full sm:w-52">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger aria-label="Filter incidents by status">
+                <SelectValue placeholder="All" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="unresolved">Unresolved</SelectItem>
+                <SelectItem value="resolved">Resolved</SelectItem>
+                <SelectItem value="spam">Spam</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={data.length === 0}
+            onClick={handleExportCsv}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </Button>
         </div>
       </PageCard>
 
@@ -228,7 +379,11 @@ export default function AdminPanelPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {data.map((inc) => (
-                <tr key={inc.id} className="hover:bg-muted/30 transition-colors">
+                <tr
+                  key={inc.id}
+                  onClick={() => openDetail(inc)}
+                  className="hover:bg-muted/30 transition-colors cursor-pointer"
+                >
                   <td className="py-3 px-4 max-w-xs">
                     <div className="font-medium">{formatLabel(inc.incidentType)}</div>
                     <div className="text-xs font-mono text-muted-foreground truncate">{inc.id}</div>
@@ -253,41 +408,19 @@ export default function AdminPanelPage() {
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="inline-flex flex-wrap justify-end gap-2">
-                      {inc.status === "unresolved" && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={isAnyMutating}
-                          onClick={() => resolveMutation.mutate(inc.id)}
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Mark Resolved
-                        </Button>
-                      )}
-                      {inc.status === "resolved" && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={isAnyMutating}
-                          onClick={() => reopenMutation.mutate(inc.id)}
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          Reopen
-                        </Button>
-                      )}
-                      {inc.status !== "spam" && (
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="sm"
-                          disabled={isAnyMutating}
-                          onClick={() => spamMutation.mutate(inc.id)}
-                        >
-                          <ShieldAlert className="h-3.5 w-3.5" />
-                          Mark as Spam
-                        </Button>
-                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDetail(inc);
+                        }}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        View
+                      </Button>
+                      {renderActionButtons(inc, true)}
                     </div>
                   </td>
                 </tr>
@@ -303,6 +436,131 @@ export default function AdminPanelPage() {
           </table>
         </div>
       </PageCard>
+
+      <Dialog open={Boolean(selectedIncident)} onOpenChange={(open) => !open && closeDetail()}>
+        <DialogContent className="max-w-2xl">
+          {selectedIncident && (
+            <>
+              <DialogHeader>
+                <DialogDescription className="font-mono">{selectedIncident.id}</DialogDescription>
+                <DialogTitle className="text-lg">
+                  {formatLabel(selectedIncident.incidentType)} — {selectedIncident.location}
+                </DialogTitle>
+              </DialogHeader>
+
+              <div className="p-6 overflow-y-auto space-y-5 text-sm">
+                <div className="flex flex-wrap gap-2">
+                  <StatusBadge
+                    label={formatLabel(selectedIncident.severity)}
+                    className={severityBadgeClass(selectedIncident.severity)}
+                  />
+                  <StatusBadge
+                    label={formatLabel(selectedIncident.status)}
+                    className={statusBadgeClass(selectedIncident.status)}
+                  />
+                  <StatusBadge
+                    label={selectedIncident.anonymous ? "Anonymous" : "Identified"}
+                    className="bg-muted text-foreground border-border"
+                  />
+                  <StatusBadge
+                    label={selectedIncident.source === "gemini" ? "Gemini AI" : "Heuristic Fallback"}
+                    className={
+                      selectedIncident.source === "gemini"
+                        ? "bg-primary/15 text-primary border-primary/30"
+                        : "bg-muted text-muted-foreground border-border"
+                    }
+                  />
+                  {typeof selectedIncident.confidenceScore === "number" && (
+                    <StatusBadge
+                      label={`Confidence: ${Math.round(selectedIncident.confidenceScore)}%`}
+                      className="bg-muted text-foreground border-border"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                    Report Description
+                  </div>
+                  <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed whitespace-pre-wrap">
+                    {selectedIncident.description}
+                  </p>
+                </div>
+
+                {selectedIncident.reviewExplanation && (
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Review Explanation
+                    </div>
+                    <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed">
+                      {selectedIncident.reviewExplanation}
+                    </p>
+                  </div>
+                )}
+
+                {selectedIncident.immediateActions.length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Immediate Actions
+                    </div>
+                    <ul className="list-disc list-inside space-y-1 p-3.5 rounded-lg bg-muted/40 border border-border text-xs">
+                      {selectedIncident.immediateActions.map((action, idx) => (
+                        <li key={idx}>{action}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {!selectedIncident.anonymous && (
+                  <div className="space-y-2">
+                    {!reporterChecked ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={revealingReporter}
+                        onClick={() => void handleRevealReporter(selectedIncident.id)}
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        {revealingReporter ? "Loading Reporter Info..." : "Reveal Reporter Info"}
+                      </Button>
+                    ) : revealedReporter ? (
+                      <div className="p-3.5 rounded-lg bg-primary/5 border border-primary/25 space-y-1 text-xs">
+                        <div className="flex items-center gap-1.5 font-semibold text-primary">
+                          <Lock className="h-3.5 w-3.5" />
+                          Protected Reporter Details (/private subcollection)
+                        </div>
+                        <p>
+                          <strong>Name:</strong> {String(revealedReporter.reporterName || "")} •{" "}
+                          <strong>Role:</strong> {formatLabel(String(revealedReporter.reporterRole || ""))}
+                        </p>
+                        {Boolean(revealedReporter.universityId) && (
+                          <p>
+                            <strong>University ID:</strong> {String(revealedReporter.universityId)}
+                          </p>
+                        )}
+                        {Boolean(revealedReporter.contact) && (
+                          <p>
+                            <strong>Contact:</strong> {String(revealedReporter.contact)}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-lg bg-muted/40 border border-border text-xs text-muted-foreground">
+                        No private reporter record found for this incident.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-border flex flex-wrap justify-end gap-2">
+                  {renderActionButtons(selectedIncident, false)}
+                </div>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

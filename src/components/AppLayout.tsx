@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
@@ -18,7 +18,7 @@ import {
   LogIn,
   ChevronDown,
 } from "lucide-react";
-import { useAuth } from "@/components/FirebaseProvider";
+import { ADMIN_ACCESS_DENIED_MESSAGE, useAuth } from "@/components/FirebaseProvider";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -45,10 +45,12 @@ const NAV_ITEMS = [
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [activeSignInRole, setActiveSignInRole] = useState<"user" | "admin" | null>(null);
   const { resolvedTheme, setTheme } = useTheme();
-  const { user, authReady, isAdmin, signingIn, authError, signInWithGoogle, signOutUser } =
+  const { user, authReady, isAdmin, signingIn, authError, signInWithRole, signOutUser } =
     useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
 
   const currentNav =
     location.pathname.startsWith("/admin")
@@ -61,11 +63,20 @@ export function AppLayout() {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
   };
 
-  const handleSignIn = async () => {
+  const handleSignIn = async (role: "user" | "admin") => {
+    setActiveSignInRole(role);
     try {
-      await signInWithGoogle();
+      await signInWithRole(role);
+      if (role === "admin") {
+        navigate("/admin", { replace: true });
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Google Sign-In failed.");
+      const msg = err instanceof Error ? err.message : "Google Sign-In failed.";
+      if (msg !== ADMIN_ACCESS_DENIED_MESSAGE) {
+        toast.error(msg);
+      }
+    } finally {
+      setActiveSignInRole(null);
     }
   };
 
@@ -102,21 +113,38 @@ export function AppLayout() {
               Sign in with Google to access persistent Cloud Firestore incident storage, human review queue, and live safety analytics.
             </p>
           </div>
+          <div className="space-y-3">
+            <Button
+              type="button"
+              size="lg"
+              disabled={signingIn}
+              onClick={() => void handleSignIn("user")}
+              className="w-full"
+            >
+              <LogIn className="h-4 w-4" />
+              {signingIn && activeSignInRole === "user"
+                ? "Signing in..."
+                : "Continue as Student / Staff"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              disabled={signingIn}
+              onClick={() => void handleSignIn("admin")}
+              className="w-full"
+            >
+              <Shield className="h-4 w-4" />
+              {signingIn && activeSignInRole === "admin"
+                ? "Signing in..."
+                : "Continue as Administrator"}
+            </Button>
+          </div>
           {authError && (
             <div className="p-3 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs">
               {authError}
             </div>
           )}
-          <Button
-            type="button"
-            size="lg"
-            disabled={signingIn}
-            onClick={() => void handleSignIn()}
-            className="w-full"
-          >
-            <LogIn className="h-4 w-4" />
-            {signingIn ? "Signing in..." : "Sign in with Google"}
-          </Button>
           <p className="text-[11px] text-muted-foreground">
             FERPA, Clery Act, and Title IX policies enforce strict access isolation on every record.
           </p>

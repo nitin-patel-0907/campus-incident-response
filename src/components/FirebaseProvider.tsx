@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   User,
   onAuthStateChanged,
@@ -17,6 +17,26 @@ import {
 } from "@/lib/firebase";
 import { ensureUserProfile } from "@/lib/firestoreStore";
 
+export const ADMIN_ACCESS_DENIED_MESSAGE =
+  "This Google account is not registered as a campus safety administrator. Sign in as a user instead, or contact the system owner.";
+
+// eslint-disable-next-line react-refresh/only-export-components
+export async function resolveIsAdminForUser(targetUser: User): Promise<boolean> {
+  let adminFlag =
+    targetUser.emailVerified &&
+    Boolean(BOOTSTRAPPED_ADMIN_EMAIL) &&
+    (targetUser.email || "").toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+
+  if (!adminFlag && targetUser.emailVerified) {
+    const adminSnap = await getDoc(doc(db, "admins", targetUser.uid)).catch(() => null);
+    if (adminSnap?.exists()) {
+      adminFlag = true;
+    }
+  }
+
+  return adminFlag;
+}
+
 interface AuthContextValue {
   user: User | null;
   authReady: boolean;
@@ -24,6 +44,7 @@ interface AuthContextValue {
   signingIn: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
+  signInWithRole: (role: "user" | "admin") => Promise<void>;
   signOutUser: () => Promise<void>;
 }
 
@@ -35,13 +56,26 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [isAdmin, setIsAdmin] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const checkingAdminRoleRef = useRef(false);
+  const preserveAuthErrorRef = useRef(false);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
 
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (checkingAdminRoleRef.current) {
+        return;
+      }
+
       setUser(nextUser);
-      setAuthError(null);
+      if (nextUser) {
+        preserveAuthErrorRef.current = false;
+        setAuthError(null);
+      } else if (preserveAuthErrorRef.current) {
+        preserveAuthErrorRef.current = false;
+      } else {
+        setAuthError(null);
+      }
 
       if (!nextUser) {
         setIsAdmin(false);
@@ -50,18 +84,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        let adminFlag =
-          nextUser.emailVerified &&
-          Boolean(BOOTSTRAPPED_ADMIN_EMAIL) &&
-          (nextUser.email || "").toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
-
-        if (!adminFlag && nextUser.emailVerified) {
-          const adminSnap = await getDoc(doc(db, "admins", nextUser.uid)).catch(() => null);
-          if (adminSnap?.exists()) {
-            adminFlag = true;
-          }
-        }
-
+        const adminFlag = await resolveIsAdminForUser(nextUser);
         setIsAdmin(adminFlag);
         if (nextUser.emailVerified) {
           await ensureUserProfile(nextUser).catch((err) => {
@@ -115,21 +138,53 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const signInWithGoogle = async () => {
+  const signInWithRole = async (role: "user" | "admin") => {
     setSigningIn(true);
+    preserveAuthErrorRef.current = false;
     setAuthError(null);
+
+    if (role === "admin") {
+      checkingAdminRoleRef.current = true;
+    }
+
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
+      const adminFlag = await resolveIsAdminForUser(result.user);
+
+      if (role === "admin" && !adminFlag) {
+        preserveAuthErrorRef.current = true;
+        setAuthError(ADMIN_ACCESS_DENIED_MESSAGE);
+        setUser(null);
+        setIsAdmin(false);
+        await signOut(auth);
+        throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
+      }
+
+      if (role === "admin") {
+        setUser(result.user);
+        setIsAdmin(true);
+        setAuthError(null);
+        if (result.user.emailVerified) {
+          await ensureUserProfile(result.user).catch((err) => {
+            console.warn("Profile sync warning:", err);
+          });
+        }
+        setAuthReady(true);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Google Sign-In failed.";
       setAuthError(msg);
       throw err;
     } finally {
+      checkingAdminRoleRef.current = false;
       setSigningIn(false);
     }
   };
 
+  const signInWithGoogle = () => signInWithRole("user");
+
   const signOutUser = async () => {
+    preserveAuthErrorRef.current = false;
     await signOut(auth);
   };
 
@@ -142,6 +197,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         signingIn,
         authError,
         signInWithGoogle,
+        signInWithRole,
         signOutUser,
       }}
     >
