@@ -433,7 +433,7 @@
   "firestore": {
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Locked closed. Admin access requires verified email + server-issued admin custom claim."
+      "description": "Locked closed. Admin access requires verified Email/Password sign-in matching the authorized admin email."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

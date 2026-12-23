@@ -2,14 +2,14 @@
 
 ## 1. Access Model
 - **Public Visitors (Silent Firebase Anonymous Auth)**: On page load, visitors receive an invisible Firebase Anonymous Auth session (`request.auth.token.firebase.sign_in_provider == 'anonymous'`) persisted across refreshes by Firebase Auth. Visitors can open the Command Center (`/`), submit incidents (`/report`), view only their own reports (`/history`), and explicitly end their guest session on shared computers (which also clears cached query data and removes any legacy local draft key).
-- **Authorized Administrator (Single Verified Email/Password Account + Custom Claim)**: Only `nkp.main8946@gmail.com` (`VITE_ADMIN_EMAIL`, matching `firebase/firestore.rules`) with `email_verified == true` **and** server-issued custom claim `request.auth.token.admin == true` satisfies `isAdmin()`.
+- **Authorized Administrator (Single Verified Email/Password Account)**: Only `nkp.main8946@gmail.com` (`VITE_ADMIN_EMAIL`, matching `firestore.rules`) with `email_verified == true` **and** `request.auth.token.firebase.sign_in_provider == 'password'` satisfies `isAdmin()`.
 - **Isolated Firebase Instances**: Guest anonymous sessions use the default Firebase app/auth/firestore instance. Administrator sign-in uses a separate named Firebase app (`campus-admin-session`) with `browserSessionPersistence` and its own `adminDb` instance so admin sign-in/out never destroys or leaks guest sessions. Unauthorized login attempts are verified via an isolated in-memory verifier app.
 - **No Administrator Registration**: There is no public sign-up flow for administrators. Unverified admin accounts receive a prompt to send a verification email before sign-in can complete.
 - **Firebase Auth vs. Report Anonymity**: A visitor with an anonymous Firebase session can submit either:
   - **Identified Report** (`anonymous: false`): `reporterName` (min 2 chars) and `universityId` (min 2 chars) are required by both client Zod validation and Firestore schema checks. Identity PII is stored exclusively in `/incidents/{incidentId}/private/reporter`.
   - **Anonymous Report** (`anonymous: true`): Identity fields are hidden, cleared, excluded from submission, and blocked by Firestore rules (`getAfter(.../incidents/$(incidentId)).data.anonymous == false` required for creating `/incidents/{incidentId}/private/reporter`).
 
-## 2. Data Invariants & Firestore Rules (`firebase/firestore.rules`)
+## 2. Data Invariants & Firestore Rules (`firestore.rules`)
 1. **Default-Deny Safety Net**: Global `match /{document=**} { allow read, write: if false; }`.
 2. **Identity Integrity**: Every user-owned document (`users`, `incidents`, `reviewQueue`, `auditLogs`) requires `ownerId`/`uid == request.auth.uid` on create and immutable on update.
 3. **Master Gate & PII Isolation**: Reporter identity PII (`reporterName`, `universityId`, `reporterRole`, `contact`) is restricted to `/incidents/{incidentId}/private/reporter` (enforced via `docId == 'reporter'`). Creating that document requires the parent incident to exist in the same commit with matching `ownerId` and `anonymous == false`.
@@ -38,7 +38,7 @@
 - Identity spoofing (`ownerId != request.auth.uid`), shadow fields, invalid IDs, timestamp forgery.
 - Creating `/incidents/{id}/private/reporter` on an `anonymous: true` incident or using an unexpected `docId`.
 - Legacy `/admins/{uid}` writes and self-assigned `role: 'admin'` on `/users/{uid}`.
-- Admin token missing `email_verified == true` or missing `admin == true` custom claim.
+- Admin token missing `email_verified == true` or using a non-password sign-in provider.
 - Non-admin status mutation (resolving/reopening/deleting incidents or updating review items).
 - Audit log updates or deletes (even by admin).
 - Reads/writes to `/incidentTracking/{incidentId}`.

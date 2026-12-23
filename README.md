@@ -15,8 +15,8 @@ A full-stack campus safety and emergency incident reporting platform built with 
 ├── docs/
 │   └── SECURITY.md                 # Security model, privacy separation, and rules reference
 ├── firebase/
-│   ├── firestore.indexes.json      # Composite indexes for ownerId + createdAt queries
-│   └── firestore.rules             # Default-deny Firestore security rules (single admin line 33)
+│   └── firestore.indexes.json      # Composite indexes for ownerId + createdAt queries
+├── firestore.rules                 # Default-deny Firestore security rules (single admin line 34)
 ├── public/
 │   ├── favicon.ico
 │   ├── favicon.svg
@@ -61,7 +61,7 @@ A full-stack campus safety and emergency incident reporting platform built with 
 ├── tests/
 │   ├── firestore-emulator/         # @firebase/rules-unit-testing suite (11 scenarios)
 │   └── unit/                       # Vitest unit, static rules, and Express API tests
-├── firebase.json                   # Points Firebase CLI to firebase/firestore.{rules,indexes.json}
+├── firebase.json                   # Points Firebase CLI to firestore.rules and firebase/firestore.indexes.json
 ├── vercel.json                     # Static SPA hosting config (outputDirectory: dist/client)
 ├── vite.config.ts                  # Client build output: dist/client (no sourcemaps)
 └── vitest.config.ts                # Unit & API test runner config
@@ -73,7 +73,7 @@ A full-stack campus safety and emergency incident reporting platform built with 
 
 - Opens directly to the **Command Center (`/`)** with no login screen or registration form.
 - Uses **silent Firebase Anonymous Authentication** on the default Firebase app instance to create a browser-scoped session UID.
-- **Identified Report (Default)**: Requires **Full Name** (min 2 chars) and **University ID / Roll Number** (min 2 chars), plus optional role and phone/email. Stored separately in `/incidents/{id}/private/reporter` (enforced by both client validation and `firebase/firestore.rules`).
+- **Identified Report (Default)**: Requires **Full Name** (min 2 chars) and **University ID / Roll Number** (min 2 chars), plus optional role and phone/email. Stored separately in `/incidents/{id}/private/reporter` (enforced by both client validation and `firestore.rules`).
 - **Stay Anonymous**: Hides and clears identity fields and blocks `/incidents/{id}/private/reporter` creation in Firestore rules (`anonymous == false` check).
 - Unsent report drafts stay strictly in React memory — never persisted to `localStorage`.
 - **End Guest Session** (with confirmation dialog) clears the anonymous session and React Query cache for shared computers.
@@ -83,10 +83,10 @@ A full-stack campus safety and emergency incident reporting platform built with 
 
 - Visible lock entry in the sidebar opens the **Administrator Login** dialog (no self-registration).
 - Uses an isolated named Firebase app instance (`campus-admin-session`) with `browserSessionPersistence` so signing in/out never interrupts the visitor's guest session.
-- Enforces **all three checks** in both UI and `firebase/firestore.rules`:
+- Enforces **all three checks** in both UI and `firestore.rules`:
   1. Verified email (`request.auth.token.email_verified == true`)
-  2. Exact email match (`request.auth.token.email == 'nkp.main8946@gmail.com'` at **`firebase/firestore.rules` line 33** and `VITE_ADMIN_EMAIL`)
-  3. Server-issued custom claim (`request.auth.token.admin == true`)
+  2. Email/Password provider (`request.auth.token.firebase.sign_in_provider == 'password'`)
+  3. Exact email match (`request.auth.token.email == 'nkp.main8946@gmail.com'` at **`firestore.rules` line 34** and `VITE_ADMIN_EMAIL`)
 
 ## Required Firebase Console Setup (Manual)
 
@@ -100,17 +100,14 @@ A full-stack campus safety and emergency incident reporting platform built with 
 4. **Create & Verify the Single Admin Account**:
    - Create `nkp.main8946@gmail.com` under **Authentication** → **Users** with a strong unique password (do not reuse any password shown in screenshots).
    - Click **Send Verification Email** in the app's Admin Login dialog, open the verification link, and confirm it is verified.
-5. **Attach the `{ admin: true }` Custom Claim**:
-   ```bash
-   FIREBASE_PROJECT_ID=your-project-id npm run set-admin-claim
-   ```
-   Requires Application Default Credentials (ADC) in your local terminal (e.g., `gcloud auth application-default login`).
-6. **Deploy Firestore Rules & Indexes**:
+5. **Deploy Firestore Rules & Indexes**:
    ```bash
    npx firebase-tools login
    npx firebase-tools deploy --only firestore:rules,firestore:indexes --project your-project-id
    ```
-   If you change the admin email, update both `VITE_ADMIN_EMAIL` and **`firebase/firestore.rules` line 33**, then redeploy rules.
+   If you change the admin email, update both `VITE_ADMIN_EMAIL` and **`firestore.rules` line 34**, then redeploy rules.
+6. **Optional — Custom Claim Hardening**:
+   If you later migrate off Starter Tier to a project where you manage IAM, you can optionally attach a server-issued `{ admin: true }` claim via `FIREBASE_PROJECT_ID=your-project-id npm run set-admin-claim` and re-add `request.auth.token.admin == true` to `firestore.rules`.
 7. **Optional — Firebase App Check**:
    - Enable **App Check** with reCAPTCHA v3, set `VITE_FIREBASE_APP_CHECK_SITE_KEY` on the client, and set `APP_CHECK_ENFORCED=true` on the server once ready.
 

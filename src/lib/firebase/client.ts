@@ -105,7 +105,7 @@ export function getFirestoreForRole(isAdmin: boolean): Firestore {
 export const db = firestoreInstance as Firestore;
 export const auth = authInstance as Auth;
 
-// Single authorized campus safety administrator read from env (must match firebase/firestore.rules isAdmin())
+// Single authorized campus safety administrator read from env (must match firestore.rules isAdmin())
 export const AUTHORIZED_ADMIN_EMAIL = (
   (import.meta.env.VITE_ADMIN_EMAIL || "").split(",")[0]?.trim() || ""
 ).toLowerCase();

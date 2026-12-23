@@ -82,10 +82,10 @@ async function ensureAdminProfile(adminUser: User): Promise<void> {
   await batch.commit();
 }
 
-// Strict 3-factor admin verification matching firebase/firestore.rules isAdmin():
+// Strict admin verification matching firestore.rules isAdmin():
 // 1. Non-anonymous & verified email
 // 2. Exact match against the single authorized admin email
-// 3. Server-issued custom claim { admin: true }
+// 3. Signed in with the Email/Password provider ('password')
 // eslint-disable-next-line react-refresh/only-export-components
 export async function resolveIsAdminForUser(
   targetUser: User,
@@ -100,7 +100,7 @@ export async function resolveIsAdminForUser(
   }
   try {
     const tokenResult = await getIdTokenResult(targetUser, forceRefresh);
-    return tokenResult.claims.admin === true;
+    return tokenResult.signInProvider === "password";
   } catch {
     return false;
   }
@@ -352,11 +352,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       }
 
       const tokenResult = await getIdTokenResult(verifierCred.user, true);
-      if (tokenResult.claims.admin !== true) {
+      if (tokenResult.signInProvider !== "password") {
         await signOut(verifierAuth).catch(() => undefined);
-        throw new Error(
-          "This account is missing the required administrator role claim (admin: true). Run scripts/set-admin-claim.mjs, then sign in again."
-        );
+        throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
       }
 
       await signOut(verifierAuth).catch(() => undefined);

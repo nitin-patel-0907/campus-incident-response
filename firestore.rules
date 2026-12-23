@@ -26,12 +26,12 @@ service cloud.firestore {
     }
 
     // Single authorized campus safety administrator:
-    // requires verified email + exact email match + server-issued admin custom claim.
-    // To change the administrator email, edit the string literal on the line below and redeploy rules.
+    // requires verified Email/Password account matching the exact authorized email.
+    // To change the administrator email, edit the string literal below and redeploy rules.
     function isAdmin() {
       return isVerifiedUser() &&
-        request.auth.token.email == 'nkp.main8946@gmail.com' &&
-        request.auth.token.admin == true;
+        request.auth.token.firebase.sign_in_provider == 'password' &&
+        request.auth.token.email == 'nkp.main8946@gmail.com';
     }
 
     function incoming() {
@@ -240,7 +240,7 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // Legacy admin collection locked closed (admin access is enforced via verified email + custom claim)
+    // Legacy admin collection locked closed (admin access is enforced via verified Email/Password account)
     match /admins/{userId} {
       allow read, write: if false;
     }

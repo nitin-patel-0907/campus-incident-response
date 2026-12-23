@@ -244,7 +244,7 @@ export async function fetchInsightsFromFirestore(params: {
       {
         label: "Admin-Only Resolution & Moderation",
         description:
-          "New reports always save as unresolved. Only a verified administrator with the admin custom claim can resolve, reopen, or mark a report as spam.",
+          "New reports always save as unresolved. Only the verified campus administrator can resolve, reopen, or mark a report as spam.",
       },
       {
         label: "Append-Only Activity Log",

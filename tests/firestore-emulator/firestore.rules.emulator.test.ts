@@ -21,7 +21,7 @@ import {
 } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
 
-const RULES = fs.readFileSync(path.resolve(process.cwd(), "firebase/firestore.rules"), "utf-8");
+const RULES = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf-8");
 const PROJECT_ID = "campus-safety-rules-test";
 const ADMIN_EMAIL = "nkp.main8946@gmail.com";
 
@@ -131,25 +131,26 @@ describe("Firestore Security Rules Emulator Suite", () => {
     const adminDb = testEnv.authenticatedContext("admin-1", {
       email: ADMIN_EMAIL,
       email_verified: true,
-      admin: true,
+      firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertFails(setDoc(doc(adminDb, "incidentTracking", "INC-1"), { hash: "abc" }));
     await assertFails(getDoc(doc(adminDb, "incidentTracking", "INC-1")));
   });
 
-  it("5. denies admin access when custom claim admin:true is missing", async () => {
-    const noClaimDb = testEnv.authenticatedContext("admin-no-claim", {
+  it("5. denies admin access when sign_in_provider is not password", async () => {
+    const googleAdminDb = testEnv.authenticatedContext("admin-google", {
       email: ADMIN_EMAIL,
       email_verified: true,
+      firebase: { sign_in_provider: "google.com" },
     }).firestore();
-    await assertFails(getDocs(collection(noClaimDb, "incidents")));
+    await assertFails(getDocs(collection(googleAdminDb, "incidents")));
   });
 
   it("6. denies admin access when email is not verified", async () => {
     const unverifiedDb = testEnv.authenticatedContext("admin-unverified", {
       email: ADMIN_EMAIL,
       email_verified: false,
-      admin: true,
+      firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertFails(getDocs(collection(unverifiedDb, "incidents")));
   });
@@ -158,19 +159,19 @@ describe("Firestore Security Rules Emulator Suite", () => {
     const wrongEmailDb = testEnv.authenticatedContext("other-admin", {
       email: "attacker@example.com",
       email_verified: true,
-      admin: true,
+      firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertFails(getDocs(collection(wrongEmailDb, "incidents")));
   });
 
-  it("8. allows verified + claimed authorized admin to list and resolve incidents", async () => {
+  it("8. allows verified password-authenticated authorized admin to list and resolve incidents", async () => {
     await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
       await setDoc(doc(adminCtx.firestore(), "incidents", "INC-RES-1"), baseIncident("INC-RES-1", "guest-a"));
     });
     const adminDb = testEnv.authenticatedContext("admin-uid", {
       email: ADMIN_EMAIL,
       email_verified: true,
-      admin: true,
+      firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertSucceeds(getDocs(collection(adminDb, "incidents")));
     await assertSucceeds(
@@ -238,7 +239,7 @@ describe("Firestore Security Rules Emulator Suite", () => {
     const adminDb = testEnv.authenticatedContext("admin-uid", {
       email: ADMIN_EMAIL,
       email_verified: true,
-      admin: true,
+      firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertFails(updateDoc(doc(adminDb, "auditLogs", "LOG-IMMUT"), { details: "tampered" }));
     await assertFails(deleteDoc(doc(adminDb, "auditLogs", "LOG-IMMUT")));

@@ -38,6 +38,7 @@ export function AdminLoginDialog({
   const [adminEmail, setAdminEmail] = useState(AUTHORIZED_ADMIN_EMAIL);
   const [adminPassword, setAdminPassword] = useState("");
   const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
 
   // Reset password and prefill configured admin email whenever dialog opens/closes
   useEffect(() => {
@@ -45,20 +46,24 @@ export function AdminLoginDialog({
       setAdminEmail(AUTHORIZED_ADMIN_EMAIL);
       setAdminPassword("");
       setShowAdminPassword(false);
+      setVerificationSent(false);
     } else {
       setAdminPassword("");
       setShowAdminPassword(false);
+      setVerificationSent(false);
     }
   }, [open]);
 
   const handleClose = () => {
     setAdminPassword("");
     setShowAdminPassword(false);
+    setVerificationSent(false);
     onClose();
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setVerificationSent(false);
     const submittedEmail = adminEmail;
     const submittedPassword = adminPassword;
     try {
@@ -66,16 +71,17 @@ export function AdminLoginDialog({
       setAdminPassword("");
       setShowAdminPassword(false);
     } catch {
-      // Clear password field on failed submit? Keep user ability to fix typo?
-      // Security choice: clear password on dialog close & success; keep hidden type="password".
-      setAdminPassword("");
+      // Keep password in hidden input so "Send Verification Email" works immediately
+      // and admins can fix typos; cleared on dialog close and successful sign-in.
       setShowAdminPassword(false);
     }
   };
 
   const handleSendVerification = async () => {
+    setVerificationSent(false);
     try {
       await onSendVerification(adminEmail, adminPassword);
+      setVerificationSent(true);
     } catch {
       // Inline error alert renders any actionable error.
     }
@@ -100,7 +106,16 @@ export function AdminLoginDialog({
         </DialogHeader>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-6 pt-2 space-y-4">
-          {authError && (
+          {verificationSent && (
+            <div
+              role="status"
+              className="p-3.5 rounded-lg border border-olive/35 bg-olive/10 text-foreground text-xs leading-relaxed"
+            >
+              Verification email sent. Check your inbox (and spam folder), open the link, then sign in again.
+            </div>
+          )}
+
+          {authError && !verificationSent && (
             <div
               role="alert"
               className="p-3.5 rounded-lg border border-destructive/30 bg-destructive/8 text-destructive text-xs leading-relaxed space-y-2.5"
@@ -140,6 +155,7 @@ export function AdminLoginDialog({
               value={adminEmail}
               onChange={(e) => {
                 setAdminEmail(e.target.value);
+                if (verificationSent) setVerificationSent(false);
                 if (authError) onClearError();
               }}
               placeholder="admin@campus.edu"
@@ -159,6 +175,7 @@ export function AdminLoginDialog({
                 value={adminPassword}
                 onChange={(e) => {
                   setAdminPassword(e.target.value);
+                  if (verificationSent) setVerificationSent(false);
                   if (authError) onClearError();
                 }}
                 placeholder="Enter administrator password"
@@ -190,7 +207,7 @@ export function AdminLoginDialog({
 
           <div className="flex items-center justify-between pt-2 border-t border-border">
             <span className="text-[11px] text-muted-foreground">
-              Email, verification &amp; custom claim enforced
+              Verified email &amp; password required
             </span>
             <Button
               type="button"

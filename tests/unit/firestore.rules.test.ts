@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 
-const RULES_PATH = path.resolve(process.cwd(), "firebase/firestore.rules");
+const RULES_PATH = path.resolve(process.cwd(), "firestore.rules");
 const BLUEPRINT_PATH = path.resolve(process.cwd(), "firebase-blueprint.json");
 
 describe("Firestore Security Rules Static Verification", () => {
@@ -18,10 +18,11 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).not.toMatch(/allow\s+(read|write|get|list|create|update|delete)\s*:\s*if\s+true\s*;/);
   });
 
-  it("enforces single verified admin email plus server-issued admin custom claim", () => {
+  it("enforces single verified admin email plus password sign-in provider", () => {
     expect(rules).toContain("request.auth.token.email_verified == true");
     expect(rules).toContain("request.auth.token.email == 'nkp.main8946@gmail.com'");
-    expect(rules).toContain("request.auth.token.admin == true");
+    expect(rules).toContain("request.auth.token.firebase.sign_in_provider == 'password'");
+    expect(rules).not.toContain("request.auth.token.admin");
     expect(rules).not.toContain("nitinpatel7337@gmail.com");
     expect(rules).not.toContain("exists(/databases/$(database)/documents/admins/");
     expect(rules).toMatch(/match \/admins\/\{userId\}[\s\S]*allow read, write:\s*if false;/);
