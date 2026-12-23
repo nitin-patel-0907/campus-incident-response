@@ -224,7 +224,7 @@ export function ReportFormFields({
 
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="incident-category" className="text-xs font-medium text-foreground">
-                Incident Category (optional)
+                Complaint Category (optional)
               </Label>
               <Controller
                 control={form.control}
@@ -233,16 +233,16 @@ export function ReportFormFields({
                   <Select value={field.value} onValueChange={field.onChange}>
                     <SelectTrigger
                       id="incident-category"
-                      aria-label="Incident category"
+                      aria-label="Complaint category"
                       className="min-h-[44px]"
                     >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="auto_detect">Not sure (auto-sort)</SelectItem>
+                      <SelectItem value="auto_detect">Not sure (auto-classify)</SelectItem>
                       <SelectItem value="theft">Theft</SelectItem>
                       <SelectItem value="harassment">Harassment</SelectItem>
-                      <SelectItem value="medical">Medical</SelectItem>
+                      <SelectItem value="medical">Medical Emergency</SelectItem>
                       <SelectItem value="vandalism">Vandalism</SelectItem>
                       <SelectItem value="safety">Safety Hazard / Fire / Weapon</SelectItem>
                       <SelectItem value="maintenance">Maintenance</SelectItem>
@@ -337,7 +337,7 @@ export function ReportFormFields({
                 Identified Report
               </div>
               <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-                Full name and University ID saved in a private record for follow-up.
+                Full name and Roll Number / University ID saved privately for follow-up.
               </p>
             </button>
 
@@ -359,7 +359,7 @@ export function ReportFormFields({
                 Stay Anonymous
               </div>
               <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-                No name, University ID, role, or contact info is saved.
+                No name, Roll Number / University ID, role, or contact info is saved.
               </p>
             </button>
           </div>
@@ -386,7 +386,7 @@ export function ReportFormFields({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="university-id" className="text-xs font-medium text-foreground">
-                  University ID / Roll number *
+                  Roll Number / University ID *
                 </Label>
                 <Input
                   id="university-id"
@@ -443,7 +443,7 @@ export function ReportFormFields({
               <p className="sm:col-span-2 text-[11px] text-muted-foreground flex items-center gap-1.5">
                 <Lock className="h-3 w-3 shrink-0" />
                 Identity details are saved in a separate private record readable only by you and the
-                authorized administrator.
+                authorised administrator.
               </p>
             </div>
           ) : (
@@ -504,7 +504,7 @@ export function ReportFormFields({
                       <div className="font-medium text-foreground truncate">{img.filename}</div>
                       <div className="text-muted-foreground mt-0.5 tabular-nums">
                         {!img.analyzed ? (
-                          "Not analyzed, needs manual check"
+                          "Not analysed — manual check required"
                         ) : (
                           <>
                             Automated photo check ·{" "}

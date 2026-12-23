@@ -162,15 +162,20 @@ const MAINTENANCE_PATTERNS: RegExp[] = [
 ];
 
 const LOCATION_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
-  { pattern: /\b(library|quiet\s+study|reading\s+room)\b/i, label: "Main Campus Library" },
-  { pattern: /\b(dorm(?:itory|s)?|residence\s+hall|hostel)\b/i, label: "Residence Hall A" },
-  { pattern: /\b(cafeteria|dining\s+hall|canteen|mess\s+hall|food\s+court)\b/i, label: "Student Union Dining Hall" },
-  { pattern: /\b(parking\s+(?:deck|lot|garage|area)|car\s+park|bike\s+stand)\b/i, label: "North Parking Deck" },
-  { pattern: /\b(gym(?:nasium)?|athletic\s+center|sports\s+complex|stadium|recreation\s+center)\b/i, label: "Athletic Center" },
-  { pattern: /\b(lab(?:oratory|s)?|science\s+(?:building|block|complex)|engineering\s+(?:building|block|complex))\b/i, label: "Science & Engineering Complex" },
-  { pattern: /\b(health\s+center|clinic|infirmary|medical\s+room)\b/i, label: "Campus Health Center" },
-  { pattern: /\b(main\s+quad|courtyard|amphitheater)\b/i, label: "Main Quad" },
-  { pattern: /\b(student\s+union|auditorium)\b/i, label: "Student Union Building" },
+  { pattern: /\b(library|quiet\s+study|reading\s+room)\b/i, label: "Central Library" },
+  { pattern: /\b(girls?\s+hostel)\b/i, label: "Girls Hostel" },
+  { pattern: /\b(boys?\s+hostel)\b/i, label: "Boys Hostel" },
+  { pattern: /\b(hostel\s+mess|mess\s+hall|\bmess\b)\b/i, label: "Hostel Mess" },
+  { pattern: /\b(dorm(?:itory|s)?|residence\s+hall|hostel)\b/i, label: "Boys Hostel" },
+  { pattern: /\b(cafeteria|dining\s+hall|canteen|food\s+court)\b/i, label: "Canteen" },
+  { pattern: /\b(parking\s+(?:deck|lot|garage|area)|car\s+park|bike\s+stand|two[\s-]?wheeler\s+stand)\b/i, label: "Parking Area" },
+  { pattern: /\b(gym(?:nasium)?|athletic\s+cent(?:er|re)|sports\s+complex|stadium|playground|recreation\s+cent(?:er|re))\b/i, label: "Sports Complex" },
+  { pattern: /\b(department\s+block|dept\.?\s+block|faculty\s+block)\b/i, label: "Department Block" },
+  { pattern: /\b(academic\s+block|lecture\s+hall|classroom|lab(?:oratory|s)?|science\s+(?:building|block|complex)|engineering\s+(?:building|block|complex))\b/i, label: "Academic Block A" },
+  { pattern: /\b(health\s+cent(?:er|re)|clinic|infirmary|medical\s+room|dispensary)\b/i, label: "Campus Health Centre" },
+  { pattern: /\b(main\s+gate|security\s+post|guard\s+room|campus\s+security)\b/i, label: "Campus Security / Main Gate" },
+  { pattern: /\b(admin(?:istrative)?\s+block|principal\s+office|registrar)\b/i, label: "Administrative Block" },
+  { pattern: /\b(auditorium|seminar\s+hall|main\s+quad|courtyard|amphitheater)\b/i, label: "Auditorium" },
 ];
 
 export function hasEmergencySignal(text: string): boolean {

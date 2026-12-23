@@ -309,12 +309,12 @@ export default function IncidentHistoryPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            {isAdmin ? "Incident History" : "My Reports"}
+            {isAdmin ? "Complaint History" : "My Complaints"}
           </h2>
           <p className="text-sm text-muted-foreground">
             {isAdmin
-              ? "Live view of all campus reports. Search, filter, inspect, and resolve records."
-              : "Reports submitted from this browser. Only you and the safety administrator can view them."}
+              ? "Live view of campus complaints and safety reports. Search, filter, inspect, and resolve records."
+              : "Complaints submitted from this browser. Only you and the authorised administrator can view them."}
           </p>
         </div>
         {!isAdmin && (
@@ -788,7 +788,7 @@ export default function IncidentHistoryPage() {
                     </p>
                     {Boolean(privateReporter.universityId) && (
                       <p>
-                        <strong>University ID:</strong> {String(privateReporter.universityId)}
+                        <strong>Roll Number / University ID:</strong> {String(privateReporter.universityId)}
                       </p>
                     )}
                     {Boolean(privateReporter.contact) && (

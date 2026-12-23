@@ -1,19 +1,31 @@
 import type { FirestoreIncidentRecord } from "@/lib/firebase/types";
+import { formatDateTime } from "@/lib/utils/cn";
 
 const CSV_HEADERS = [
-  "ID",
-  "Type",
+  "Complaint ID",
+  "Category",
   "Severity",
-  "Location",
+  "Priority",
+  "Campus Location",
+  "Submission Date (IST)",
+  "Reporter Type",
+  "AI Classification Source",
   "Status",
-  "Reported At",
-  "Source",
   "Description",
 ] as const;
 
 export type IncidentCsvRow = Pick<
   FirestoreIncidentRecord,
-  "id" | "incidentType" | "severity" | "location" | "status" | "createdAt" | "source" | "description"
+  | "id"
+  | "incidentType"
+  | "severity"
+  | "priority"
+  | "location"
+  | "status"
+  | "anonymous"
+  | "createdAt"
+  | "source"
+  | "description"
 >;
 
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
@@ -35,9 +47,13 @@ function escapeCsvCell(value: unknown): string {
 }
 
 function formatSourceLabel(source?: IncidentCsvRow["source"]): string {
-  if (source === "gemini") return "Automated Review";
-  if (source === "heuristic_fallback") return "Basic Safety Check";
-  return "";
+  if (source === "gemini") return "Gemini AI";
+  if (source === "heuristic_fallback") return "Heuristic Fallback";
+  return "Unknown";
+}
+
+function formatReporterType(anonymous?: boolean): string {
+  return anonymous ? "Anonymous" : "Identified";
 }
 
 export function buildIncidentsCsv(rows: IncidentCsvRow[]): string {
@@ -47,10 +63,12 @@ export function buildIncidentsCsv(rows: IncidentCsvRow[]): string {
       row.id,
       row.incidentType,
       row.severity,
+      row.priority || row.severity,
       row.location,
-      row.status,
-      row.createdAt,
+      row.createdAt ? formatDateTime(row.createdAt) : "",
+      formatReporterType(row.anonymous),
       formatSourceLabel(row.source),
+      row.status,
       row.description,
     ]
       .map(escapeCsvCell)

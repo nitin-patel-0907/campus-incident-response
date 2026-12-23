@@ -5,27 +5,72 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+import { CAMPUS_TIMEZONE } from "@/lib/config/campusConfig";
+
+const SHORT_MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+] as const;
+
+function getIstParts(date: Date): {
+  day: string;
+  monthIndex: number;
+  year: string;
+  hour: string;
+  minute: string;
+} {
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: CAMPUS_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(date);
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value || "00";
+  const monthRaw = Number.parseInt(pick("month"), 10);
+  const hourRaw = pick("hour");
+  return {
+    day: pick("day"),
+    monthIndex: Number.isFinite(monthRaw) ? Math.min(11, Math.max(0, monthRaw - 1)) : 0,
+    year: pick("year"),
+    hour: hourRaw === "24" ? "00" : hourRaw,
+    minute: pick("minute"),
+  };
+}
+
+/**
+ * Formats an ISO timestamp as `DD MMM YYYY, HH:mm IST` in Asia/Kolkata timezone.
+ */
 export function formatDateTime(value?: string): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const p = getIstParts(date);
+  return `${p.day} ${SHORT_MONTHS[p.monthIndex]} ${p.year}, ${p.hour}:${p.minute} IST`;
 }
 
+/**
+ * Formats an ISO timestamp as `DD MMM YYYY` in Asia/Kolkata timezone.
+ */
 export function formatShortDate(value?: string): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+  const p = getIstParts(date);
+  return `${p.day} ${SHORT_MONTHS[p.monthIndex]} ${p.year}`;
+}
+
+/**
+ * Formats a Date (or ISO string) into an Asia/Kolkata (IST) calendar day key (YYYY-MM-DD).
+ */
+export function toIstDateKey(value: Date | string): string {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = getIstParts(d);
+  return `${p.year}-${String(p.monthIndex + 1).padStart(2, "0")}-${p.day}`;
 }
 
 /**
@@ -41,6 +86,13 @@ export function toLocalDateKey(value: Date | string): string {
   return `${year}-${month}-${day}`;
 }
 
+export function computeMedian(values: number[]): number | null {
+  const finite = values.filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+  if (finite.length === 0) return null;
+  const mid = Math.floor(finite.length / 2);
+  return finite.length % 2 === 1 ? finite[mid] : (finite[mid - 1] + finite[mid]) / 2;
+}
+
 export function formatDurationMinutes(minutes: number | null | undefined): string {
   if (minutes === null || minutes === undefined || !Number.isFinite(minutes)) {
     return "Not enough data";
@@ -49,7 +101,12 @@ export function formatDurationMinutes(minutes: number | null | undefined): strin
   if (minutes < 60) return `${Math.round(minutes)} min`;
   const hours = Math.floor(minutes / 60);
   const mins = Math.round(minutes % 60);
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  if (hours < 24) {
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
 /**

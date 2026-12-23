@@ -1,5 +1,6 @@
 import {
   type DocumentData,
+  type QueryConstraint,
   type QueryDocumentSnapshot,
   type Unsubscribe,
   collection,
@@ -28,9 +29,13 @@ import {
 import {
   isMissingIndexError,
   mapIncident,
+  type AdminKpiCounts,
   type FirestoreIncidentRecord,
+  type FullIncidentsFetchResult,
+  type IncidentQueryFilters,
   type PaginatedIncidentsResult,
 } from "@/lib/firebase/types";
+import { toIstDateKey } from "@/lib/utils/cn";
 import {
   ALLOWED_ROLES,
   BLUEPRINT_LIMITS,
@@ -46,6 +51,9 @@ function buildScopedIncidentQueryBase(params: { uid: string; isAdmin: boolean })
     : query(collection(activeDb, "incidents"), where("ownerId", "==", params.uid));
 }
 
+/**
+ * Returns exact Firestore document count. Throws on failure so callers never display errors as 0.
+ */
 export async function fetchIncidentTotalCount(params: {
   uid: string;
   isAdmin: boolean;
@@ -53,8 +61,242 @@ export async function fetchIncidentTotalCount(params: {
   try {
     const snap = await getCountFromServer(buildScopedIncidentQueryBase(params));
     return snap.data().count;
-  } catch {
-    return 0;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "incidents");
+  }
+}
+
+/**
+ * Runs exact Firestore aggregation counts for Admin Panel KPI cards.
+ * Propagates errors instead of swallowing them as zeroes.
+ */
+export async function fetchAdminKpiCounts(): Promise<AdminKpiCounts> {
+  const activeDb = getAdminDb();
+  const incCol = collection(activeDb, "incidents");
+  const revCol = collection(activeDb, "reviewQueue");
+  try {
+    const [totalSnap, pendingSnap, highCritSnap, reviewSnap, resolvedSnap, spamSnap] =
+      await Promise.all([
+        getCountFromServer(query(incCol)),
+        getCountFromServer(query(incCol, where("status", "in", ["unresolved", "in_progress"]))),
+        getCountFromServer(query(incCol, where("severity", "in", ["high", "critical"]))),
+        getCountFromServer(
+          query(revCol, where("status", "in", ["pending", "in_review", "awaiting_info", "escalated"]))
+        ),
+        getCountFromServer(query(incCol, where("status", "==", "resolved"))),
+        getCountFromServer(query(incCol, where("status", "==", "spam"))),
+      ]);
+
+    return {
+      totalComplaints: totalSnap.data().count,
+      pendingComplaints: pendingSnap.data().count,
+      highCriticalComplaints: highCritSnap.data().count,
+      underHumanReview: reviewSnap.data().count,
+      resolvedComplaints: resolvedSnap.data().count,
+      spamComplaints: spamSnap.data().count,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "incidents");
+  }
+}
+
+export async function fetchIncidentById(
+  incidentId: string,
+  options?: { isAdmin?: boolean }
+): Promise<FirestoreIncidentRecord | null> {
+  const path = `incidents/${incidentId}`;
+  const activeDb = getFirestoreForRole(Boolean(options?.isAdmin));
+  try {
+    const snap = await getDoc(doc(activeDb, "incidents", incidentId));
+    return snap.exists() ? mapIncident(snap.id, snap.data()) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export function applyClientIncidentFilters(
+  rows: FirestoreIncidentRecord[],
+  filters?: IncidentQueryFilters
+): { filtered: FirestoreIncidentRecord[]; sampleExcludedCount: number } {
+  const includeSample = Boolean(filters?.includeSampleData);
+  let sampleExcludedCount = 0;
+  const searchLower = (filters?.search || "").trim().toLowerCase();
+
+  const filtered = rows.filter((row) => {
+    if (!includeSample && row.isSampleData) {
+      sampleExcludedCount += 1;
+      return false;
+    }
+    if (filters?.status && filters.status !== "all" && row.status !== filters.status) {
+      return false;
+    }
+    if (
+      filters?.incidentType &&
+      filters.incidentType !== "all" &&
+      row.incidentType !== filters.incidentType
+    ) {
+      return false;
+    }
+    if (filters?.severity && filters.severity !== "all" && row.severity !== filters.severity) {
+      return false;
+    }
+    if (filters?.location && filters.location !== "all" && row.location !== filters.location) {
+      return false;
+    }
+    if (filters?.reporterType && filters.reporterType !== "all") {
+      if (filters.reporterType === "anonymous" && !row.anonymous) return false;
+      if (filters.reporterType === "identified" && row.anonymous) return false;
+    }
+    if (filters?.source && filters.source !== "all" && row.source !== filters.source) {
+      return false;
+    }
+    if (filters?.dateFrom || filters?.dateTo) {
+      const istDay = toIstDateKey(row.createdAt);
+      if (filters.dateFrom && istDay && istDay < filters.dateFrom) return false;
+      if (filters.dateTo && istDay && istDay > filters.dateTo) return false;
+    }
+    if (searchLower) {
+      const haystack = [
+        row.id,
+        row.incidentType,
+        row.severity,
+        row.priority,
+        row.location,
+        row.status,
+        row.description,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(searchLower)) return false;
+    }
+    return true;
+  });
+
+  return { filtered, sampleExcludedCount };
+}
+
+/**
+ * Fetches all matching complaints across Firestore pages (no 250-record cap).
+ * Used for complete Insights analytics and full-database CSV export.
+ * Explicitly reports truncation if `maxRecords` ceiling is reached.
+ */
+export async function fetchAllMatchingIncidents(params: {
+  uid: string;
+  isAdmin: boolean;
+  filters?: IncidentQueryFilters;
+  maxRecords?: number;
+  batchSize?: number;
+}): Promise<FullIncidentsFetchResult> {
+  const path = "incidents";
+  const activeDb = getFirestoreForRole(params.isAdmin);
+  const maxRecords = Math.max(100, Math.min(params.maxRecords ?? 5000, 10000));
+  const batchSize = Math.max(50, Math.min(params.batchSize ?? 200, 500));
+  const filters = params.filters;
+
+  const buildServerConstraints = (useFilterConstraints: boolean): QueryConstraint[] => {
+    const constraints: QueryConstraint[] = [];
+    if (!params.isAdmin) {
+      constraints.push(where("ownerId", "==", params.uid));
+    } else if (useFilterConstraints) {
+      // Apply at most one equality filter server-side to minimize composite index requirements.
+      if (filters?.status && filters.status !== "all") {
+        constraints.push(where("status", "==", filters.status));
+      } else if (filters?.severity && filters.severity !== "all") {
+        constraints.push(where("severity", "==", filters.severity));
+      } else if (filters?.incidentType && filters.incidentType !== "all") {
+        constraints.push(where("incidentType", "==", filters.incidentType));
+      } else if (filters?.location && filters.location !== "all") {
+        constraints.push(where("location", "==", filters.location));
+      }
+    }
+    constraints.push(orderBy("createdAt", "desc"));
+    return constraints;
+  };
+
+  const scan = async (useFilterConstraints: boolean) => {
+    const collected: FirestoreIncidentRecord[] = [];
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    let hasMore = true;
+    let truncated = false;
+    const baseConstraints = buildServerConstraints(useFilterConstraints);
+
+    while (hasMore) {
+      const remaining = maxRecords - collected.length;
+      if (remaining <= 0) {
+        truncated = true;
+        break;
+      }
+      const stepLimit = Math.min(batchSize, remaining);
+      const q = cursor
+        ? query(collection(activeDb, path), ...baseConstraints, startAfter(cursor), limit(stepLimit))
+        : query(collection(activeDb, path), ...baseConstraints, limit(stepLimit));
+      const snap = await getDocs(q);
+      if (snap.empty) {
+        hasMore = false;
+        break;
+      }
+      for (const docSnap of snap.docs) {
+        collected.push(mapIncident(docSnap.id, docSnap.data()));
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+      if (snap.docs.length < stepLimit) {
+        hasMore = false;
+      } else if (collected.length >= maxRecords) {
+        truncated = true;
+        break;
+      }
+    }
+    return { collected, truncated };
+  };
+
+  try {
+    let indexFallbackUsed = false;
+    let rawRows: FirestoreIncidentRecord[] = [];
+    let truncated = false;
+
+    try {
+      const result = await scan(true);
+      rawRows = result.collected;
+      truncated = result.truncated;
+    } catch (indexErr) {
+      if (isMissingIndexError(indexErr)) {
+        indexFallbackUsed = true;
+        if (params.isAdmin) {
+          console.warn(
+            "Composite index missing for filtered admin query; falling back to ordered scan with client refinement. Deploy firebase/firestore.indexes.json for faster DB-side filtering."
+          );
+          const result = await scan(false);
+          rawRows = result.collected;
+          truncated = result.truncated;
+        } else {
+          const snap = await getDocs(
+            query(collection(activeDb, path), where("ownerId", "==", params.uid), limit(maxRecords))
+          );
+          rawRows = snap.docs.map((d) => mapIncident(d.id, d.data()));
+          truncated = snap.docs.length === maxRecords;
+        }
+      } else {
+        throw indexErr;
+      }
+    }
+
+    const totalDatabaseCount = await fetchIncidentTotalCount({
+      uid: params.uid,
+      isAdmin: params.isAdmin,
+    });
+
+    rawRows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const { filtered, sampleExcludedCount } = applyClientIncidentFilters(rawRows, filters);
+
+    return {
+      rows: filtered,
+      totalDatabaseCount: Math.max(totalDatabaseCount, rawRows.length),
+      sampleExcludedCount,
+      truncated,
+      indexFallbackUsed,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
@@ -81,10 +323,12 @@ export async function fetchIncidentsPage(params: {
       : query(orderedBase, limit(pageSize));
 
     let snap;
+    let indexFallbackUsed = false;
     try {
       snap = await getDocs(pagedQuery);
     } catch (indexErr) {
       if (!params.isAdmin && isMissingIndexError(indexErr)) {
+        indexFallbackUsed = true;
         console.warn(
           "Deploy firebase/firestore.indexes.json to enable server-side ordering for user incident queries."
         );
@@ -107,6 +351,7 @@ export async function fetchIncidentsPage(params: {
       lastDoc,
       hasMore,
       totalCount: Math.max(totalCount, rows.length),
+      indexFallbackUsed,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
@@ -121,7 +366,7 @@ export async function fetchIncidents(params: {
   limitCount?: number;
 }): Promise<FirestoreIncidentRecord[]> {
   const path = "incidents";
-  const maxDocs = Math.min(params.limitCount ?? 100, 250);
+  const maxDocs = Math.min(params.limitCount ?? 100, 500);
   const activeDb = getFirestoreForRole(params.isAdmin);
   try {
     const q = params.isAdmin
@@ -266,7 +511,7 @@ export async function submitIncidentToFirestore(params: {
       throw new Error("Full name is required for identified reports.");
     }
     if (cleanUniId.length < BLUEPRINT_LIMITS.universityIdMin) {
-      throw new Error("University ID or Roll Number is required for identified reports.");
+      throw new Error("Roll Number / University ID is required for identified reports.");
     }
   }
 
@@ -404,7 +649,7 @@ export async function submitIncidentToFirestore(params: {
       complianceStatus: "Logged",
       status: "unresolved",
       details: clampStr(
-        `${analyzed.incidentType.toUpperCase()} report saved at ${analyzed.location}`,
+        `${analyzed.incidentType.toUpperCase()} complaint saved at ${analyzed.location}`,
         BLUEPRINT_LIMITS.actionDetailsMax
       ),
       automated: true,
@@ -418,6 +663,110 @@ export async function submitIncidentToFirestore(params: {
   }
 }
 
+export async function escalateIncidentInFirestore(params: {
+  incidentId: string;
+  uid: string;
+  escalatedBy: string;
+  notes: string;
+}): Promise<void> {
+  const adminDb = getAdminDb();
+  const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const cleanNotes = clampStr(
+    params.notes || "Escalated by administrator for urgent human verification.",
+    BLUEPRINT_LIMITS.notesMax
+  );
+
+  try {
+    const [incSnap, reviewSnap] = await Promise.all([
+      getDoc(doc(adminDb, "incidents", params.incidentId)),
+      getDoc(doc(adminDb, "reviewQueue", params.incidentId)),
+    ]);
+    if (!incSnap.exists()) {
+      throw new Error("Complaint record could not be found.");
+    }
+    const incData = incSnap.data();
+    if (incData.status === "spam") {
+      throw new Error("Cannot escalate a complaint marked as spam. Reopen it first.");
+    }
+
+    const batch = writeBatch(adminDb);
+    const existingReasons: string[] = Array.isArray(incData.reviewReasons)
+      ? incData.reviewReasons
+      : [];
+    const nextReasons = Array.from(
+      new Set([...existingReasons, "Escalated by administrator for review"])
+    ).slice(0, BLUEPRINT_LIMITS.reviewReasonsMax);
+
+    batch.update(doc(adminDb, "incidents", params.incidentId), {
+      status: "in_progress",
+      humanReviewRequired: true,
+      reviewReasons: nextReasons,
+      reviewExplanation: clampStr(cleanNotes, BLUEPRINT_LIMITS.explanationMax),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (reviewSnap.exists()) {
+      batch.update(doc(adminDb, "reviewQueue", params.incidentId), {
+        status: "escalated",
+        reviewerUid: params.uid,
+        reviewerId: clampStr(params.escalatedBy, BLUEPRINT_LIMITS.displayNameMax),
+        decision: "escalate",
+        notes: cleanNotes,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const queuePriority =
+        incData.severity === "critical"
+          ? "urgent"
+          : incData.severity === "high"
+          ? "high"
+          : incData.severity === "medium"
+          ? "medium"
+          : "low";
+      batch.set(doc(adminDb, "reviewQueue", params.incidentId), {
+        incidentId: params.incidentId,
+        ownerId: incData.ownerId,
+        status: "escalated",
+        priority: queuePriority,
+        incidentType: clampStr(incData.incidentType || "safety", 40),
+        location: clampStr(incData.location || "Campus Grounds", BLUEPRINT_LIMITS.locationMax),
+        descriptionSummary: clampStr(
+          incData.description || "Escalated complaint",
+          BLUEPRINT_LIMITS.descriptionSummaryMax
+        ),
+        explanation: clampStr(cleanNotes, BLUEPRINT_LIMITS.explanationMax),
+        reasons: nextReasons,
+        reviewerUid: params.uid,
+        reviewerId: clampStr(params.escalatedBy, BLUEPRINT_LIMITS.displayNameMax),
+        decision: "escalate",
+        notes: cleanNotes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(adminDb, "auditLogs", logId), {
+      logId,
+      ownerId: params.uid,
+      incidentId: params.incidentId,
+      action: "Complaint Escalated",
+      complianceStatus: "Escalated",
+      status: "in_progress",
+      details: clampStr(
+        `Escalated by ${params.escalatedBy}: ${cleanNotes}`,
+        BLUEPRINT_LIMITS.actionDetailsMax
+      ),
+      automated: false,
+      policiesChecked: ["Human Oversight", "Escalation Protocol"],
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `incidents/${params.incidentId}`);
+  }
+}
+
 export async function resolveIncidentInFirestore(params: {
   incidentId: string;
   uid: string;
@@ -427,7 +776,7 @@ export async function resolveIncidentInFirestore(params: {
   const adminDb = getAdminDb();
   const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
   const cleanFeedback = clampStr(
-    params.feedback || "Incident resolved after administrative verification.",
+    params.feedback || "Complaint resolved after administrative verification.",
     BLUEPRINT_LIMITS.resolutionFeedbackMax
   );
   try {
@@ -436,7 +785,7 @@ export async function resolveIncidentInFirestore(params: {
       getDoc(doc(adminDb, "reviewQueue", params.incidentId)),
     ]);
     if (incSnap.exists() && incSnap.data().status === "spam") {
-      throw new Error("Cannot resolve a report currently marked as spam. Reopen it first.");
+      throw new Error("Cannot resolve a complaint currently marked as spam. Reopen it first.");
     }
 
     const batch = writeBatch(adminDb);
@@ -464,7 +813,7 @@ export async function resolveIncidentInFirestore(params: {
       logId,
       ownerId: params.uid,
       incidentId: params.incidentId,
-      action: "Incident Resolved",
+      action: "Complaint Resolved",
       complianceStatus: "Resolved",
       status: "resolved",
       details: clampStr(
@@ -520,7 +869,7 @@ export async function reopenIncidentInFirestore(params: {
       logId,
       ownerId: uid,
       incidentId: params.incidentId,
-      action: "Reopened",
+      action: "Complaint Reopened",
       complianceStatus: "Reopened",
       status: "unresolved",
       details: clampStr(reason, BLUEPRINT_LIMITS.actionDetailsMax),
@@ -566,6 +915,7 @@ export async function markIncidentSpamInFirestore(params: {
           adminUser?.displayName || adminUser?.email || "Administrator",
           BLUEPRINT_LIMITS.displayNameMax
         ),
+        decision: "mark_invalid",
         notes: cleanReason,
         updatedAt: serverTimestamp(),
       });

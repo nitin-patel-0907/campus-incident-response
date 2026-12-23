@@ -211,7 +211,7 @@ service cloud.firestore {
         isBoundedStringList5(data.reasons, 240) &&
         (!('reviewerId' in data) || isValidShortString(data.reviewerId, 1, 120)) &&
         (!('reviewerUid' in data) || isValidId(data.reviewerUid)) &&
-        (!('decision' in data) || data.decision in ['approve', 'escalate', 'request_info']) &&
+        (!('decision' in data) || data.decision in ['approve', 'escalate', 'request_info', 'mark_duplicate', 'mark_invalid']) &&
         (!('notes' in data) || isValidShortString(data.notes, 0, 1000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -354,6 +354,14 @@ service cloud.firestore {
               'status', 'spamReason', 'isGibberish', 'resolutionReason', 'updatedAt'
             ])
           ) ||
+          // Action: Escalate / mark in progress
+          (
+            existing().status != 'spam' &&
+            incoming().status == 'in_progress' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'humanReviewRequired', 'reviewReasons', 'reviewExplanation', 'updatedAt'
+            ])
+          ) ||
           // Action: Administrative triage correction
           (
             existing().status != 'spam' &&
@@ -401,7 +409,8 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isSignedIn() && resource.data.ownerId == request.auth.uid
       );
-      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
+      allow create: if (
+        (isVerifiedUser() || isAnonymousUser()) &&
         isValidId(incidentId) &&
         isValidReviewItem(incoming()) &&
         incoming().incidentId == incidentId &&
@@ -409,7 +418,19 @@ service cloud.firestore {
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid;
+        getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid
+      ) || (
+        isAdmin() &&
+        isValidId(incidentId) &&
+        isValidReviewItem(incoming()) &&
+        incoming().incidentId == incidentId &&
+        incoming().status in ['pending', 'in_review', 'escalated'] &&
+        incoming().reviewerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/incidents/$(incidentId)) &&
+        incoming().ownerId == get(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId
+      );
       allow update: if isVerifiedUser() &&
         isValidId(incidentId) &&
         isValidReviewItem(incoming()) &&

@@ -1,18 +1,8 @@
 import { z } from "zod";
 import { BLUEPRINT_LIMITS } from "@/lib/validation/incidentEngine";
+import { CAMPUS_LOCATIONS } from "@/lib/config/campusConfig";
 
-export const CAMPUS_LOCATIONS = [
-  "Main Campus Library",
-  "Science & Engineering Complex",
-  "Student Union Building",
-  "Residence Hall A",
-  "Residence Hall B",
-  "North Parking Deck",
-  "Arts & Humanities Pavilion",
-  "Athletic Center",
-  "Main Quad",
-  "Campus Health Center",
-] as const;
+export { CAMPUS_LOCATIONS };
 
 export const OTHER_LOCATION_VALUE = "__other__";
 
@@ -25,8 +15,8 @@ export const SEVERITY_OPTIONS = [
 ] as const;
 
 export const PIPELINE_STEPS = [
-  { key: "classify", label: "Sort incident details" },
-  { key: "review", label: "Check safety review rules" },
+  { key: "classify", label: "Classify complaint details" },
+  { key: "review", label: "Verify safety review rules" },
   { key: "save", label: "Save and confirm report" },
 ] as const;
 

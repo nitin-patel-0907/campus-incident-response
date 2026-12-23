@@ -28,9 +28,9 @@ export interface NavItem {
 }
 
 export const OPERATIONS_NAV: NavItem[] = [
-  { to: "/", label: "Command Center", icon: LayoutDashboard, end: true },
-  { to: "/report", label: "Report Incident", icon: FilePlus2, end: false },
-  { to: "/history", label: "Incident History", icon: History, end: false },
+  { to: "/", label: "Command Centre", icon: LayoutDashboard, end: true },
+  { to: "/report", label: "Submit Complaint", icon: FilePlus2, end: false },
+  { to: "/history", label: "Complaint History", icon: History, end: false },
 ];
 
 export const ADMIN_EXTRA_NAV: NavItem[] = [

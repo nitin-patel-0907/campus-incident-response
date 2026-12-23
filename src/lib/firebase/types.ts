@@ -36,6 +36,13 @@ export interface FirestoreIncidentRecord {
   updatedAt: string;
 }
 
+export type ReviewDecision =
+  | "approve"
+  | "escalate"
+  | "request_info"
+  | "mark_duplicate"
+  | "mark_invalid";
+
 export interface FirestoreReviewItem {
   incident_id: string;
   incidentId: string;
@@ -49,7 +56,7 @@ export interface FirestoreReviewItem {
   reasons: string[];
   reviewerId?: string;
   reviewerUid?: string;
-  decision?: string;
+  decision?: ReviewDecision | string;
   notes?: string;
   created_at: string;
   updatedAt: string;
@@ -68,11 +75,42 @@ export interface FirestoreAuditLog {
   createdAt: string;
 }
 
+export interface IncidentQueryFilters {
+  status?: string;
+  incidentType?: string;
+  severity?: string;
+  location?: string;
+  reporterType?: "all" | "anonymous" | "identified";
+  source?: "all" | "gemini" | "heuristic_fallback";
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+  includeSampleData?: boolean;
+}
+
+export interface AdminKpiCounts {
+  totalComplaints: number;
+  pendingComplaints: number;
+  highCriticalComplaints: number;
+  underHumanReview: number;
+  resolvedComplaints: number;
+  spamComplaints: number;
+}
+
 export interface PaginatedIncidentsResult {
   rows: FirestoreIncidentRecord[];
   lastDoc: QueryDocumentSnapshot<DocumentData> | null;
   hasMore: boolean;
   totalCount: number;
+  indexFallbackUsed?: boolean;
+}
+
+export interface FullIncidentsFetchResult {
+  rows: FirestoreIncidentRecord[];
+  totalDatabaseCount: number;
+  sampleExcludedCount: number;
+  truncated: boolean;
+  indexFallbackUsed: boolean;
 }
 
 export function toIso(value: unknown): string {

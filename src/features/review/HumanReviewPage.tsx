@@ -1,14 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, MapPin, Play, UserCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpCircle,
+  CheckCircle2,
+  Clock,
+  CopyX,
+  Eye,
+  HelpCircle,
+  History,
+  ImageIcon,
+  MapPin,
+  Play,
+  Search,
+  ShieldX,
+  UserCheck,
+} from "lucide-react";
 import { useAuth } from "@/features/auth/FirebaseProvider";
+import { fetchAuditLogsForIncident } from "@/lib/firebase/auditRepository";
+import { fetchIncidentById } from "@/lib/firebase/incidentRepository";
 import {
   completeReviewInFirestore,
   startReviewInFirestore,
   subscribeToReviewQueue,
 } from "@/lib/firebase/reviewRepository";
-import type { FirestoreReviewItem } from "@/lib/firebase/types";
+import type {
+  FirestoreAuditLog,
+  FirestoreIncidentRecord,
+  FirestoreReviewItem,
+  ReviewDecision,
+} from "@/lib/firebase/types";
 import { BLUEPRINT_LIMITS } from "@/lib/validation/incidentEngine";
 import {
   ErrorState,
@@ -17,8 +39,8 @@ import {
   TableSkeleton,
 } from "@/components/shared/DashboardPrimitives";
 import { Button } from "@/components/ui/button";
+import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -36,18 +58,81 @@ import {
 import {
   formatDateTime,
   formatLabel,
+  formatShortDate,
   formatUserFriendlyError,
   severityBadgeClass,
   statusBadgeClass,
 } from "@/lib/utils/cn";
 
-const PAGE_STEP = 50;
+const PAGE_STEP = 100;
+
+type WorkspaceFilterKey =
+  | "all"
+  | "pending"
+  | "high_priority"
+  | "in_review"
+  | "awaiting_info"
+  | "escalated"
+  | "completed";
+
+const DECISION_META: Record<
+  ReviewDecision,
+  {
+    label: string;
+    helper: string;
+    placeholder: string;
+    requiresNotes: boolean;
+    buttonLabel: string;
+    destructive?: boolean;
+  }
+> = {
+  approve: {
+    label: "Verify & Resolve",
+    helper: "Marks the complaint as resolved after human verification.",
+    placeholder: "Summarise verification findings and action taken...",
+    requiresNotes: false,
+    buttonLabel: "Verify & Resolve",
+  },
+  request_info: {
+    label: "Request Additional Information",
+    helper: "Keeps the complaint open and moves review status to Awaiting Information.",
+    placeholder: "Specify what details or clarifications are needed...",
+    requiresNotes: false,
+    buttonLabel: "Save Awaiting Info",
+  },
+  escalate: {
+    label: "Escalate Complaint",
+    helper: "Marks the complaint in-progress and flags it as Escalated for senior attention.",
+    placeholder: "State escalation reason and authority to notify (e.g., Campus Security / Proctor)...",
+    requiresNotes: false,
+    buttonLabel: "Escalate Complaint",
+  },
+  mark_duplicate: {
+    label: "Mark Duplicate",
+    helper: "Closes this review item and marks the duplicate record as excluded from active counts.",
+    placeholder: "Enter the original Complaint ID or reference notes...",
+    requiresNotes: false,
+    buttonLabel: "Mark Duplicate",
+    destructive: true,
+  },
+  mark_invalid: {
+    label: "Mark Invalid (Reason Required)",
+    helper: "Closes this review item and marks the complaint invalid. A clear reason is mandatory.",
+    placeholder: "Provide a clear institutional reason why this complaint is invalid...",
+    requiresNotes: true,
+    buttonLabel: "Mark Invalid",
+    destructive: true,
+  },
+};
 
 export default function HumanReviewPage() {
   const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
+
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [quickFilter, setQuickFilter] = useState<WorkspaceFilterKey>("all");
+  const [searchTerm, setSearchTerm] = useState("");
   const [loadedLimit, setLoadedLimit] = useState(PAGE_STEP);
   const [hasMore, setHasMore] = useState(false);
 
@@ -57,7 +142,13 @@ export default function HumanReviewPage() {
   const [retryCount, setRetryCount] = useState(0);
 
   const [activeItem, setActiveItem] = useState<FirestoreReviewItem | null>(null);
-  const [decision, setDecision] = useState<"approve" | "escalate" | "request_info">("approve");
+  const [linkedIncident, setLinkedIncident] = useState<FirestoreIncidentRecord | null>(null);
+  const [historyLogs, setHistoryLogs] = useState<FirestoreAuditLog[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [historyFallbackNote, setHistoryFallbackNote] = useState(false);
+
+  const [decision, setDecision] = useState<ReviewDecision>("approve");
   const [notes, setNotes] = useState("");
 
   useEffect(() => {
@@ -80,7 +171,7 @@ export default function HumanReviewPage() {
         setError(null);
       },
       onError: (err) => {
-        setError(formatUserFriendlyError(err, "Unable to load review queue right now."));
+        setError(formatUserFriendlyError(err, "Unable to load Human Review queue."));
         setIsLoading(false);
       },
     });
@@ -89,15 +180,73 @@ export default function HumanReviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid, isAdmin, loadedLimit, retryCount]);
 
+  const openVerificationWorkspace = async (item: FirestoreReviewItem) => {
+    setActiveItem(item);
+    setDecision("approve");
+    setNotes("");
+    setLinkedIncident(null);
+    setHistoryLogs([]);
+    setDetailError(null);
+    setHistoryFallbackNote(false);
+    setDetailLoading(true);
+
+    try {
+      const [incResult, historyResult] = await Promise.allSettled([
+        fetchIncidentById(item.incidentId, { isAdmin }),
+        isAdmin
+          ? fetchAuditLogsForIncident({ incidentId: item.incidentId, limitCount: 50 })
+          : Promise.resolve({ logs: [] as FirestoreAuditLog[], indexFallbackUsed: false }),
+      ]);
+
+      if (incResult.status === "fulfilled") {
+        setLinkedIncident(incResult.value);
+      } else {
+        setDetailError(
+          formatUserFriendlyError(
+            incResult.reason,
+            "Unable to load full complaint description."
+          )
+        );
+      }
+
+      if (historyResult.status === "fulfilled") {
+        setHistoryLogs(historyResult.value.logs);
+        setHistoryFallbackNote(historyResult.value.indexFallbackUsed);
+      }
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const closeWorkspace = () => {
+    setActiveItem(null);
+    setLinkedIncident(null);
+    setHistoryLogs([]);
+    setDetailError(null);
+    setNotes("");
+  };
+
+  const reviewerDisplayName = user?.displayName || user?.email || "Authorised Reviewer";
+
   const startMutation = useMutation({
     mutationFn: (incidentId: string) =>
       startReviewInFirestore({
         incidentId,
         reviewerUid: user!.uid,
-        reviewerId: user!.displayName || user!.email || "Staff Reviewer",
+        reviewerId: reviewerDisplayName,
       }),
-    onSuccess: () => {
-      toast.success("Review marked in progress.");
+    onSuccess: (_res, incidentId) => {
+      toast.success("Review marked In Progress.");
+      setActiveItem((prev) =>
+        prev && prev.incidentId === incidentId
+          ? { ...prev, status: "in_review", reviewerId: reviewerDisplayName }
+          : prev
+      );
+      if (isAdmin) {
+        void fetchAuditLogsForIncident({ incidentId, limitCount: 50 })
+          .then((res) => setHistoryLogs(res.logs))
+          .catch(() => {});
+      }
     },
     onError: (err) => {
       toast.error(formatUserFriendlyError(err, "Failed to start review."));
@@ -111,105 +260,195 @@ export default function HumanReviewPage() {
       reviewNotes,
     }: {
       incidentId: string;
-      action: "approve" | "escalate" | "request_info";
+      action: ReviewDecision;
       reviewNotes: string;
     }) =>
       completeReviewInFirestore({
         incidentId,
         reviewerUid: user!.uid,
-        reviewerId: user!.displayName || user!.email || "Staff Reviewer",
+        reviewerId: reviewerDisplayName,
         action,
         notes: reviewNotes,
       }),
     onSuccess: (_data, vars) => {
-      toast.success(
-        vars.action === "request_info"
-          ? "Saved as awaiting info (still open)."
-          : vars.action === "escalate"
-          ? "Report escalated for follow-up."
-          : "Review approved and incident resolved."
-      );
-      setActiveItem(null);
-      setNotes("");
+      const msgMap: Record<ReviewDecision, string> = {
+        approve: "Complaint verified and resolved.",
+        request_info: "Saved as Awaiting Information.",
+        escalate: "Complaint escalated for senior review.",
+        mark_duplicate: "Complaint marked as duplicate.",
+        mark_invalid: "Complaint marked as invalid with recorded reason.",
+      };
+      toast.success(msgMap[vars.action]);
+      closeWorkspace();
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
     onError: (err) => {
-      toast.error(formatUserFriendlyError(err, "Failed to save review decision."));
+      toast.error(formatUserFriendlyError(err, "Failed to record review decision."));
     },
   });
 
+  const counts = useMemo(
+    () => ({
+      pending: allItems.filter((i) => i.status === "pending").length,
+      highPriority: allItems.filter(
+        (i) => i.status !== "completed" && (i.priority === "urgent" || i.priority === "high")
+      ).length,
+      inReview: allItems.filter((i) => i.status === "in_review").length,
+      awaitingInfo: allItems.filter((i) => i.status === "awaiting_info").length,
+      escalated: allItems.filter((i) => i.status === "escalated").length,
+      completed: allItems.filter((i) => i.status === "completed").length,
+    }),
+    [allItems]
+  );
+
+  const filteredQueue = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return allItems.filter((item) => {
+      if (quickFilter === "pending" && item.status !== "pending") return false;
+      if (
+        quickFilter === "high_priority" &&
+        !(item.status !== "completed" && (item.priority === "urgent" || item.priority === "high"))
+      ) {
+        return false;
+      }
+      if (quickFilter === "in_review" && item.status !== "in_review") return false;
+      if (quickFilter === "awaiting_info" && item.status !== "awaiting_info") return false;
+      if (quickFilter === "escalated" && item.status !== "escalated") return false;
+      if (quickFilter === "completed" && item.status !== "completed") return false;
+
+      if (priorityFilter !== "all" && item.priority !== priorityFilter) return false;
+      if (statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (q) {
+        const text = [
+          item.incidentId,
+          item.incidentType,
+          item.location,
+          item.descriptionSummary,
+          item.explanation,
+          item.notes || "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!text.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [allItems, quickFilter, priorityFilter, statusFilter, searchTerm]);
+
   if (isLoading) return <TableSkeleton rows={4} />;
   if (error) {
-    return (
-      <ErrorState
-        message={error}
-        onRetry={() => setRetryCount((n) => n + 1)}
-      />
-    );
+    return <ErrorState message={error} onRetry={() => setRetryCount((n) => n + 1)} />;
   }
 
-  const queue = allItems.filter((item) => {
-    if (priorityFilter !== "all" && item.priority !== priorityFilter) return false;
-    if (statusFilter !== "all" && item.status !== statusFilter) return false;
-    return true;
-  });
+  const statTiles: Array<{
+    key: WorkspaceFilterKey;
+    label: string;
+    value: number;
+    icon: typeof Clock;
+    tone: string;
+  }> = [
+    {
+      key: "pending",
+      label: "Pending Reviews",
+      value: counts.pending,
+      icon: Clock,
+      tone: "text-[#8C5B12] dark:text-[#F2C882]",
+    },
+    {
+      key: "high_priority",
+      label: "High-Priority Open",
+      value: counts.highPriority,
+      icon: AlertTriangle,
+      tone: "text-[#8F2822] dark:text-[#F09A94]",
+    },
+    {
+      key: "in_review",
+      label: "In-Progress Reviews",
+      value: counts.inReview,
+      icon: UserCheck,
+      tone: "text-[#9E4320] dark:text-[#F2AE8F]",
+    },
+    {
+      key: "awaiting_info",
+      label: "Awaiting Information",
+      value: counts.awaitingInfo,
+      icon: HelpCircle,
+      tone: "text-[#5A5C45] dark:text-[#D5D6C3]",
+    },
+    {
+      key: "escalated",
+      label: "Escalated Complaints",
+      value: counts.escalated,
+      icon: ArrowUpCircle,
+      tone: "text-[#8F2822] dark:text-[#F09A94]",
+    },
+    {
+      key: "completed",
+      label: "Completed Reviews",
+      value: counts.completed,
+      icon: CheckCircle2,
+      tone: "text-[#3A5D46] dark:text-[#B4D8BF]",
+    },
+  ];
 
-  const summary = {
-    total: allItems.length,
-    urgentHigh: allItems.filter((i) => i.priority === "urgent" || i.priority === "high").length,
-    open: allItems.filter(
-      (i) =>
-        i.status === "pending" ||
-        i.status === "in_review" ||
-        i.status === "awaiting_info" ||
-        i.status === "escalated"
-    ).length,
-    completed: allItems.filter((i) => i.status === "completed").length,
-  };
+  const activeMeta = DECISION_META[decision];
+  const isInvalidSubmission = decision === "mark_invalid" && notes.trim().length < 5;
 
   return (
     <div className="space-y-6">
       <div className="space-y-1">
         <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-          Human Review Queue
+          Human Review Workspace
         </h2>
         <p className="text-sm text-muted-foreground">
-          Live queue of high-urgency, sensitive, or flagged reports awaiting administrator decision.
+          Authorised verification queue. Automated checks only recommend priority — final administrative decisions are made by a human reviewer.
         </p>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Total Loaded</div>
-          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
-            {summary.total}
-          </div>
-        </PageCard>
-        <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Urgent / High</div>
-          <div className="text-[28px] font-bold tabular-nums text-[#8F2822] dark:text-[#F09A94] mt-1">
-            {summary.urgentHigh}
-          </div>
-        </PageCard>
-        <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Open Reviews</div>
-          <div className="text-[28px] font-bold tabular-nums text-[#8C5B12] dark:text-[#F2C882] mt-1">
-            {summary.open}
-          </div>
-        </PageCard>
-        <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Completed</div>
-          <div className="text-[28px] font-bold tabular-nums text-[#3A5D46] dark:text-[#B4D8BF] mt-1">
-            {summary.completed}
-          </div>
-        </PageCard>
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        {statTiles.map((tile) => {
+          const Icon = tile.icon;
+          const active = quickFilter === tile.key;
+          return (
+            <button
+              key={tile.key}
+              type="button"
+              onClick={() => setQuickFilter((prev) => (prev === tile.key ? "all" : tile.key))}
+              className={`text-left rounded-xl border p-4 transition-colors ${
+                active
+                  ? "border-primary bg-primary/8 shadow-xs"
+                  : "border-border bg-card hover:bg-muted/40"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-muted-foreground leading-snug">
+                  {tile.label}
+                </span>
+                <Icon className={`h-3.5 w-3.5 shrink-0 ${tile.tone}`} />
+              </div>
+              <div className={`text-2xl font-bold tabular-nums mt-2 ${tile.tone}`}>
+                {tile.value}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
-      <PageCard className="p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-        <div className="w-full sm:w-52">
+      <PageCard className="p-4 flex flex-col md:flex-row items-stretch md:items-center gap-3">
+        <div className="relative flex-1">
+          <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Input
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search by Complaint ID, location, category, or notes..."
+            className="pl-9"
+          />
+        </div>
+
+        <div className="w-full md:w-44">
           <Select value={priorityFilter} onValueChange={setPriorityFilter}>
-            <SelectTrigger aria-label="Filter by priority" className="min-h-[44px]">
+            <SelectTrigger aria-label="Filter by priority">
               <SelectValue placeholder="All Priorities" />
             </SelectTrigger>
             <SelectContent>
@@ -222,9 +461,9 @@ export default function HumanReviewPage() {
           </Select>
         </div>
 
-        <div className="w-full sm:w-52">
+        <div className="w-full md:w-48">
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger aria-label="Filter by status" className="min-h-[44px]">
+            <SelectTrigger aria-label="Filter by status">
               <SelectValue placeholder="All Statuses" />
             </SelectTrigger>
             <SelectContent>
@@ -237,10 +476,16 @@ export default function HumanReviewPage() {
             </SelectContent>
           </Select>
         </div>
+
+        {quickFilter !== "all" && (
+          <Button type="button" variant="outline" size="sm" onClick={() => setQuickFilter("all")}>
+            Clear Quick Filter
+          </Button>
+        )}
       </PageCard>
 
       <div className="space-y-4">
-        {queue.map((item) => {
+        {filteredQueue.map((item) => {
           const isActionable = item.status !== "completed";
           return (
             <PageCard
@@ -261,6 +506,12 @@ export default function HumanReviewPage() {
                       label={formatLabel(item.status)}
                       className={statusBadgeClass(item.status)}
                     />
+                    {item.decision && (
+                      <StatusBadge
+                        label={`Decision: ${formatLabel(item.decision)}`}
+                        className="bg-beige text-beige-foreground border-border"
+                      />
+                    )}
                   </div>
                   <h3 className="text-base font-semibold text-foreground">
                     {formatLabel(item.incidentType)} — {item.location}
@@ -269,21 +520,24 @@ export default function HumanReviewPage() {
                     {item.descriptionSummary}
                   </p>
                 </div>
-                <div className="text-xs text-muted-foreground whitespace-nowrap tabular-nums shrink-0">
-                  {formatDateTime(item.created_at)}
+                <div
+                  className="text-xs text-muted-foreground whitespace-nowrap tabular-nums shrink-0"
+                  title={formatDateTime(item.created_at)}
+                >
+                  {formatShortDate(item.created_at)}
                 </div>
               </div>
 
-              <div className="p-4 rounded-lg bg-muted/40 border border-border space-y-1.5">
+              <div className="p-3.5 rounded-lg bg-muted/40 border border-border space-y-1">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                   <AlertTriangle className="h-3.5 w-3.5 text-primary shrink-0" />
-                  Why This Needs Review
+                  AI Screening Reason (Recommendation Only)
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">{item.explanation}</p>
                 {item.reasons.length > 0 && (
-                  <div className="text-[11px] text-foreground/80 pt-1">
+                  <p className="text-[11px] text-foreground/80 pt-0.5">
                     {item.reasons.join(" · ")}
-                  </div>
+                  </p>
                 )}
               </div>
 
@@ -294,56 +548,59 @@ export default function HumanReviewPage() {
                     {item.location}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{item.reviewerId ? `Assigned: ${item.reviewerId}` : "Unassigned"}</span>
+                  <span>{item.reviewerId ? `Reviewer: ${item.reviewerId}` : "Unassigned"}</span>
                   {item.notes && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="break-words">Notes: {item.notes}</span>
+                      <span className="break-words">Latest Note: {item.notes}</span>
                     </>
                   )}
                 </div>
 
-                {isAdmin && isActionable && (
-                  <div className="flex flex-wrap gap-2">
-                    {(item.status === "pending" || item.status === "awaiting_info") && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={startMutation.isPending}
-                        onClick={() => startMutation.mutate(item.incidentId)}
-                        className="min-h-[44px] sm:min-h-[36px]"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        {item.status === "awaiting_info" ? "Resume Review" : "Start Review"}
-                      </Button>
-                    )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void openVerificationWorkspace(item)}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Inspect &amp; History
+                  </Button>
+                  {isAdmin && isActionable && (item.status === "pending" || item.status === "awaiting_info") && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={startMutation.isPending}
+                      onClick={() => startMutation.mutate(item.incidentId)}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {item.status === "awaiting_info" ? "Resume Review" : "Start Review"}
+                    </Button>
+                  )}
+                  {isAdmin && isActionable && (
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => {
-                        setActiveItem(item);
-                        setDecision("approve");
-                        setNotes(item.notes || "");
-                      }}
-                      className="min-h-[44px] sm:min-h-[36px]"
+                      onClick={() => void openVerificationWorkspace(item)}
                     >
                       <UserCheck className="h-3.5 w-3.5" />
-                      {item.status === "escalated" ? "Complete Escalated Review" : "Update Decision"}
+                      Verify / Decide
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </PageCard>
           );
         })}
 
-        {queue.length === 0 && (
+        {filteredQueue.length === 0 && (
           <PageCard className="p-12 text-center space-y-2">
             <CheckCircle2 className="h-9 w-9 mx-auto text-success" />
-            <p className="text-sm font-semibold text-foreground">Review queue is clear</p>
+            <p className="text-sm font-semibold text-foreground">No matching review items</p>
             <p className="text-xs text-muted-foreground">
-              No reports match the selected priority or status filters.
+              No complaints currently match the selected queue filter or search criteria.
             </p>
           </PageCard>
         )}
@@ -355,7 +612,6 @@ export default function HumanReviewPage() {
               variant="outline"
               size="sm"
               onClick={() => setLoadedLimit((prev) => prev + PAGE_STEP)}
-              className="min-h-[44px] sm:min-h-[36px]"
             >
               Load More Queue Items
             </Button>
@@ -363,73 +619,282 @@ export default function HumanReviewPage() {
         )}
       </div>
 
-      <Dialog open={Boolean(activeItem)} onOpenChange={(open) => !open && setActiveItem(null)}>
-        <DialogContent>
+      {/* Full Verification & Decision Workspace Modal */}
+      <Dialog open={Boolean(activeItem)} onOpenChange={(open) => !open && closeWorkspace()}>
+        <DialogContent className="max-w-3xl">
           {activeItem && (
             <>
               <DialogHeader>
                 <DialogDescription className="font-mono">{activeItem.incidentId}</DialogDescription>
-                <DialogTitle>Review Decision</DialogTitle>
+                <DialogTitle>
+                  Verification Workspace — {formatLabel(activeItem.incidentType)} ({activeItem.location})
+                </DialogTitle>
               </DialogHeader>
-              <div className="p-6 space-y-4">
-                <div className="space-y-1.5">
-                  <Label htmlFor="review-decision" className="text-xs font-medium text-foreground">
-                    Decision
-                  </Label>
-                  <Select
-                    value={decision}
-                    onValueChange={(val) =>
-                      setDecision(val as "approve" | "escalate" | "request_info")
-                    }
-                  >
-                    <SelectTrigger id="review-decision" className="min-h-[44px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="approve">Approve &amp; Resolve</SelectItem>
-                      <SelectItem value="request_info">Request Info (Keep Open)</SelectItem>
-                      <SelectItem value="escalate">Escalate for Further Action</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="review-notes" className="text-xs font-medium text-foreground">
-                    Reviewer Notes
-                  </Label>
-                  <Textarea
-                    id="review-notes"
-                    rows={4}
-                    maxLength={BLUEPRINT_LIMITS.notesMax}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Document verification findings and next steps..."
+
+              <div className="p-6 overflow-y-auto space-y-5 text-sm">
+                <div className="flex flex-wrap gap-2">
+                  <StatusBadge
+                    label={`Priority: ${formatLabel(activeItem.priority)}`}
+                    className={severityBadgeClass(activeItem.priority)}
                   />
+                  {linkedIncident && (
+                    <StatusBadge
+                      label={`Severity: ${formatLabel(linkedIncident.severity)}`}
+                      className={severityBadgeClass(linkedIncident.severity)}
+                    />
+                  )}
+                  <StatusBadge
+                    label={`Queue: ${formatLabel(activeItem.status)}`}
+                    className={statusBadgeClass(activeItem.status)}
+                  />
+                  {linkedIncident && (
+                    <StatusBadge
+                      label={`Complaint: ${formatLabel(linkedIncident.status)}`}
+                      className={statusBadgeClass(linkedIncident.status)}
+                    />
+                  )}
                 </div>
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setActiveItem(null)}
-                    className="min-h-[44px] sm:min-h-[36px]"
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={completeMutation.isPending}
-                    onClick={() =>
-                      completeMutation.mutate({
-                        incidentId: activeItem.incidentId,
-                        action: decision,
-                        reviewNotes:
-                          notes.trim() || `Updated with decision: ${decision.replace("_", " ")}`,
-                      })
-                    }
-                    className="min-h-[44px] sm:min-h-[36px]"
-                  >
-                    {completeMutation.isPending ? "Saving..." : "Save Decision"}
-                  </Button>
+
+                {/* Clear separation of AI Recommendation vs Human Administrative Decision */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-4 rounded-lg border border-border bg-muted/35 space-y-1.5 text-xs">
+                    <div className="font-semibold text-foreground">
+                      AI Recommendation (Advisory Only)
+                    </div>
+                    <p className="text-muted-foreground">
+                      Classification Source:{" "}
+                      <span className="font-medium text-foreground">
+                        {linkedIncident?.source === "gemini"
+                          ? "Gemini AI"
+                          : linkedIncident?.source === "heuristic_fallback"
+                          ? "Heuristic Fallback"
+                          : "Loading / Unspecified"}
+                      </span>
+                    </p>
+                    {linkedIncident?.aiSuggestedSeverity && (
+                      <p className="text-muted-foreground">
+                        Suggested Severity:{" "}
+                        <span className="font-medium text-foreground">
+                          {formatLabel(linkedIncident.aiSuggestedSeverity)}
+                        </span>
+                      </p>
+                    )}
+                    {linkedIncident?.source === "gemini" &&
+                      typeof linkedIncident.confidenceScore === "number" && (
+                        <p className="text-muted-foreground">
+                          Model Confidence:{" "}
+                          <span className="font-medium text-foreground tabular-nums">
+                            {Math.round(linkedIncident.confidenceScore)}%
+                          </span>
+                        </p>
+                      )}
+                    <p className="text-muted-foreground pt-1 leading-relaxed">
+                      {activeItem.explanation}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-lg border border-primary/25 bg-primary/5 space-y-1.5 text-xs">
+                    <div className="font-semibold text-foreground">
+                      Human Administrative Decision
+                    </div>
+                    <p className="text-muted-foreground">
+                      Current Reviewer:{" "}
+                      <span className="font-medium text-foreground">
+                        {activeItem.reviewerId || "Unassigned"}
+                      </span>
+                    </p>
+                    <p className="text-muted-foreground">
+                      Latest Decision:{" "}
+                      <span className="font-medium text-foreground">
+                        {activeItem.decision ? formatLabel(activeItem.decision) : "Pending decision"}
+                      </span>
+                    </p>
+                    {activeItem.notes ? (
+                      <p className="text-foreground/90 pt-1 leading-relaxed">
+                        <strong>Previous Reviewer Notes:</strong> {activeItem.notes}
+                      </p>
+                    ) : (
+                      <p className="text-muted-foreground pt-1">
+                        No reviewer notes recorded yet.
+                      </p>
+                    )}
+                  </div>
                 </div>
+
+                {/* Full Description */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-muted-foreground">
+                    Full Complaint Description
+                  </div>
+                  {detailLoading ? (
+                    <div className="p-4 rounded-lg border border-border bg-muted/30 text-xs text-muted-foreground">
+                      Loading full complaint record and audit history...
+                    </div>
+                  ) : detailError ? (
+                    <div className="p-4 rounded-lg border border-destructive/30 bg-destructive/10 text-xs text-foreground">
+                      {detailError}
+                    </div>
+                  ) : (
+                    <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed whitespace-pre-wrap">
+                      {linkedIncident?.description || activeItem.descriptionSummary}
+                    </p>
+                  )}
+                </div>
+
+                {/* Evidence Metadata */}
+                {linkedIncident && linkedIncident.mediaAttachments.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Evidence Metadata
+                    </div>
+                    <div className="space-y-2">
+                      {linkedIncident.mediaAttachments.map((media, idx) => (
+                        <div
+                          key={`${media.filename}-${idx}`}
+                          className="p-3 rounded-lg bg-muted/35 border border-border text-xs space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground break-all">
+                              {media.filename}
+                            </span>
+                            <StatusBadge
+                              label={
+                                media.analyzed
+                                  ? "Gemini Image Analysis"
+                                  : "Not analysed — manual check required"
+                              }
+                              className="bg-beige text-beige-foreground border-border"
+                            />
+                          </div>
+                          {media.summary && (
+                            <p className="text-muted-foreground">{media.summary}</p>
+                          )}
+                          {media.objectsDetected.length > 0 && (
+                            <p className="text-muted-foreground">
+                              <strong>Objects Detected:</strong> {media.objectsDetected.join(", ")}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Review History */}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
+                    <History className="h-3.5 w-3.5" />
+                    Review &amp; Audit History
+                  </div>
+                  {historyLogs.length > 0 ? (
+                    <div className="rounded-lg border border-border divide-y divide-border bg-muted/20">
+                      {historyLogs.map((log) => (
+                        <div key={log.logId} className="p-3 text-xs space-y-0.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground">{log.action}</span>
+                            <span className="text-muted-foreground tabular-nums">
+                              {formatDateTime(log.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-muted-foreground">{log.details}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground p-3 rounded-lg border border-border bg-muted/20">
+                      {isAdmin
+                        ? "No previous audit history entries found for this complaint."
+                        : "Audit history is restricted to authorised administrators."}
+                    </p>
+                  )}
+                  {historyFallbackNote && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Showing recent audit records (deploy composite index for full historical lookup).
+                    </p>
+                  )}
+                </div>
+
+                {/* Human Decision Controls */}
+                {isAdmin && activeItem.status !== "completed" && (
+                  <div className="pt-4 border-t border-border space-y-4">
+                    <div className="space-y-2">
+                      <Label className="text-xs font-semibold text-foreground">
+                        Record Human Verification Decision
+                      </Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {(Object.keys(DECISION_META) as ReviewDecision[]).map((key) => {
+                          const meta = DECISION_META[key];
+                          const isSelected = decision === key;
+                          const Icon =
+                            key === "approve"
+                              ? CheckCircle2
+                              : key === "request_info"
+                              ? HelpCircle
+                              : key === "escalate"
+                              ? ArrowUpCircle
+                              : key === "mark_duplicate"
+                              ? CopyX
+                              : ShieldX;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setDecision(key)}
+                              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                                isSelected
+                                  ? meta.destructive
+                                    ? "border-destructive bg-destructive/12 text-foreground"
+                                    : "border-primary bg-primary/10 text-foreground"
+                                  : "border-border bg-card text-muted-foreground hover:bg-muted/40"
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              <span>{meta.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-xs text-muted-foreground">{activeMeta.helper}</p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="review-notes" className="text-xs font-medium text-foreground">
+                        {decision === "mark_invalid"
+                          ? "Reason (Required — minimum 5 characters)"
+                          : "Reviewer Notes"}
+                      </Label>
+                      <Textarea
+                        id="review-notes"
+                        rows={3}
+                        maxLength={BLUEPRINT_LIMITS.notesMax}
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        placeholder={activeMeta.placeholder}
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2">
+                      <Button type="button" variant="outline" onClick={closeWorkspace}>
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={activeMeta.destructive ? "destructive" : "default"}
+                        disabled={completeMutation.isPending || isInvalidSubmission}
+                        onClick={() =>
+                          completeMutation.mutate({
+                            incidentId: activeItem.incidentId,
+                            action: decision,
+                            reviewNotes: notes.trim(),
+                          })
+                        }
+                      >
+                        {completeMutation.isPending ? "Saving..." : activeMeta.buttonLabel}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

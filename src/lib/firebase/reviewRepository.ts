@@ -24,6 +24,7 @@ import {
   isMissingIndexError,
   mapReviewItem,
   type FirestoreReviewItem,
+  type ReviewDecision,
 } from "@/lib/firebase/types";
 import { BLUEPRINT_LIMITS, clampStr } from "@/lib/validation/incidentEngine";
 
@@ -35,7 +36,7 @@ export function subscribeToReviewQueue(params: {
   onError?: (err: Error) => void;
 }): Unsubscribe {
   const path = "reviewQueue";
-  const maxDocs = Math.max(10, Math.min(params.limitCount ?? 50, 250));
+  const maxDocs = Math.max(10, Math.min(params.limitCount ?? 100, 500));
   const activeDb = getFirestoreForRole(params.isAdmin);
   let fallbackUnsub: Unsubscribe | null = null;
   let disposed = false;
@@ -100,7 +101,7 @@ export async function fetchReviewQueue(params: {
   limitCount?: number;
 }): Promise<{ queue: FirestoreReviewItem[]; summary: Record<string, number> }> {
   const path = "reviewQueue";
-  const maxDocs = Math.min(params.limitCount ?? 100, 250);
+  const maxDocs = Math.min(params.limitCount ?? 200, 500);
   const activeDb = getFirestoreForRole(params.isAdmin);
   try {
     const q = params.isAdmin
@@ -135,6 +136,11 @@ export async function fetchReviewQueue(params: {
       total: rows.length,
       urgent: rows.filter((item) => item.priority === "urgent").length,
       high: rows.filter((item) => item.priority === "high").length,
+      high_priority_open: rows.filter(
+        (item) =>
+          item.status !== "completed" &&
+          (item.priority === "urgent" || item.priority === "high")
+      ).length,
       medium: rows.filter((item) => item.priority === "medium").length,
       low: rows.filter((item) => item.priority === "low").length,
       pending: rows.filter((item) => item.status === "pending").length,
@@ -163,6 +169,7 @@ export async function startReviewInFirestore(params: {
   reviewerId: string;
 }): Promise<void> {
   const adminDb = getAdminDb();
+  const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
   try {
     const batch = writeBatch(adminDb);
     batch.update(doc(adminDb, "reviewQueue", params.incidentId), {
@@ -170,6 +177,21 @@ export async function startReviewInFirestore(params: {
       reviewerUid: params.reviewerUid,
       reviewerId: clampStr(params.reviewerId, BLUEPRINT_LIMITS.displayNameMax),
       updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(adminDb, "auditLogs", logId), {
+      logId,
+      ownerId: params.reviewerUid,
+      incidentId: params.incidentId,
+      action: "Review Started",
+      complianceStatus: "In Review",
+      status: "in_review",
+      details: clampStr(
+        `${params.reviewerId} started human verification review.`,
+        BLUEPRINT_LIMITS.actionDetailsMax
+      ),
+      automated: false,
+      policiesChecked: ["Human Oversight"],
+      createdAt: serverTimestamp(),
     });
     await batch.commit();
   } catch (err) {
@@ -181,12 +203,18 @@ export async function completeReviewInFirestore(params: {
   incidentId: string;
   reviewerUid: string;
   reviewerId: string;
-  action: "approve" | "escalate" | "request_info";
+  action: ReviewDecision;
   notes: string;
 }): Promise<void> {
   const adminDb = getAdminDb();
+  const trimmedNotes = (params.notes || "").trim();
+
+  if (params.action === "mark_invalid" && trimmedNotes.length < 5) {
+    throw new Error("Please provide a reason (at least 5 characters) before marking a complaint invalid.");
+  }
+
   const cleanNotes = clampStr(
-    params.notes || `Updated with decision: ${params.action.replace("_", " ")}`,
+    trimmedNotes || `Updated with human review decision: ${params.action.replace(/_/g, " ")}`,
     BLUEPRINT_LIMITS.notesMax
   );
   const nextStatus =
@@ -198,13 +226,18 @@ export async function completeReviewInFirestore(params: {
   const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
   try {
-    if (params.action === "approve") {
-      const incSnap = await getDoc(doc(adminDb, "incidents", params.incidentId));
-      if (incSnap.exists() && incSnap.data().status === "spam") {
-        throw new Error(
-          "This report is marked as spam. Reopen it from the Admin Console before approving and resolving."
-        );
-      }
+    const incSnap = await getDoc(doc(adminDb, "incidents", params.incidentId));
+    const incStatus = incSnap.exists() ? incSnap.data().status : null;
+
+    if (params.action === "approve" && incStatus === "spam") {
+      throw new Error(
+        "This complaint is marked as spam/invalid. Reopen it from the Admin Panel before approving and resolving."
+      );
+    }
+    if (params.action === "escalate" && incStatus === "spam") {
+      throw new Error(
+        "This complaint is marked as spam/invalid. Reopen it before escalating."
+      );
     }
 
     const batch = writeBatch(adminDb);
@@ -226,24 +259,67 @@ export async function completeReviewInFirestore(params: {
         resolvedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } else if (params.action === "escalate" && incSnap.exists()) {
+      const existingReasons: string[] = Array.isArray(incSnap.data().reviewReasons)
+        ? incSnap.data().reviewReasons
+        : [];
+      batch.update(doc(adminDb, "incidents", params.incidentId), {
+        status: "in_progress",
+        humanReviewRequired: true,
+        reviewReasons: Array.from(
+          new Set([...existingReasons, "Escalated during human verification"])
+        ).slice(0, BLUEPRINT_LIMITS.reviewReasonsMax),
+        reviewExplanation: clampStr(cleanNotes, BLUEPRINT_LIMITS.explanationMax),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (params.action === "mark_duplicate" && incSnap.exists()) {
+      const dupReason = clampStr(
+        `Duplicate complaint: ${cleanNotes}`,
+        BLUEPRINT_LIMITS.spamReasonMax
+      );
+      batch.update(doc(adminDb, "incidents", params.incidentId), {
+        status: "spam",
+        spamReason: dupReason,
+        isGibberish: false,
+        resolutionReason: dupReason,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (params.action === "mark_invalid" && incSnap.exists()) {
+      const invReason = clampStr(
+        `Invalid complaint: ${cleanNotes}`,
+        BLUEPRINT_LIMITS.spamReasonMax
+      );
+      batch.update(doc(adminDb, "incidents", params.incidentId), {
+        status: "spam",
+        spamReason: invReason,
+        isGibberish: false,
+        resolutionReason: invReason,
+        updatedAt: serverTimestamp(),
+      });
     }
+
+    const actionLabelMap: Record<ReviewDecision, string> = {
+      approve: "Verified & Resolved",
+      escalate: "Review Escalated",
+      request_info: "Information Requested",
+      mark_duplicate: "Marked as Duplicate",
+      mark_invalid: "Marked as Invalid",
+    };
+
+    const complianceMap: Record<ReviewDecision, string> = {
+      approve: "Resolved",
+      escalate: "Escalated",
+      request_info: "Awaiting Info",
+      mark_duplicate: "Duplicate",
+      mark_invalid: "Invalid",
+    };
 
     batch.set(doc(adminDb, "auditLogs", logId), {
       logId,
       ownerId: params.reviewerUid,
       incidentId: params.incidentId,
-      action:
-        params.action === "approve"
-          ? "Review Approved"
-          : params.action === "escalate"
-          ? "Review Escalated"
-          : "Information Requested",
-      complianceStatus:
-        params.action === "escalate"
-          ? "Escalated"
-          : params.action === "request_info"
-          ? "Pending Info"
-          : "Resolved",
+      action: actionLabelMap[params.action],
+      complianceStatus: complianceMap[params.action],
       status: nextStatus,
       details: clampStr(`${params.reviewerId}: ${cleanNotes}`, BLUEPRINT_LIMITS.actionDetailsMax),
       automated: false,

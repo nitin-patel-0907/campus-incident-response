@@ -97,9 +97,13 @@ export default function DashboardPage() {
     setIsLoading(true);
     setError(null);
 
-    void fetchIncidentTotalCount({ uid: user.uid, isAdmin }).then((count) => {
-      setTotalStoredCount(count);
-    });
+    void fetchIncidentTotalCount({ uid: user.uid, isAdmin })
+      .then((count) => {
+        setTotalStoredCount(count);
+      })
+      .catch(() => {
+        // Live subscription error handler reports access issues cleanly.
+      });
 
     if (isAdmin) {
       void fetchAuditLogs({ uid: user.uid, isAdmin: true, limitCount: 15 })
@@ -128,14 +132,19 @@ export default function DashboardPage() {
     return () => unsubscribe();
   }, [user?.uid, isAdmin, retryCount]);
 
+  const productionIncidents = useMemo(
+    () => incidents.filter((inc) => !inc.isSampleData),
+    [incidents]
+  );
+
   const data = useMemo(
     () =>
       buildDashboardAnalyticsFromIncidents(
-        incidents,
+        productionIncidents,
         Math.max(totalStoredCount, incidents.length),
         auditTrail
       ),
-    [incidents, totalStoredCount, auditTrail]
+    [productionIncidents, totalStoredCount, incidents.length, auditTrail]
   );
 
   const handleSeedSamples = async () => {
@@ -187,14 +196,14 @@ export default function DashboardPage() {
         <PageCard className="p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2.5 max-w-2xl">
             <div className="text-xs font-medium text-primary">
-              Campus Safety Command Center
+              Campus Safety Command Centre
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-              Report campus safety concerns immediately—no sign-in required.
+              Submit a campus complaint or safety report — no login required.
             </h2>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Submit an identified or anonymous report in seconds, receive practical safety steps
-              right away, and track updates on reports sent from this browser.
+              Students, faculty, and staff can report identified or anonymous concerns immediately,
+              receive safety guidance, and track submissions made from this browser.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
@@ -457,10 +466,10 @@ export default function DashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            Campus Safety Command Center
+            Campus Safety Command Centre
           </h2>
           <p className="text-sm text-muted-foreground">
-            Live overview of active campus incidents, triage priority, and resolution status.
+            Live overview of active campus complaints, triage priority, and resolution status (IST).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
