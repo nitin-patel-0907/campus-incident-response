@@ -1,41 +1,46 @@
-import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
+  Activity,
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Clock,
-  ShieldCheck,
-  TrendingUp,
-  FilePlus2,
-  ArrowRight,
-  Activity,
   Database,
+  FilePlus2,
+  FileText,
+  History,
   MapPin,
   PhoneCall,
-  History,
-  FileText,
+  ShieldCheck,
+  Timer,
 } from "lucide-react";
 import {
-  ResponsiveContainer,
-  AreaChart,
   Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  PieChart,
-  Pie,
-  Cell,
-  BarChart,
-  Bar,
-  Legend,
 } from "recharts";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
-  fetchDashboardAnalyticsFromFirestore,
+  FirestoreAuditLog,
+  FirestoreIncidentRecord,
+  buildDashboardAnalyticsFromIncidents,
+  fetchAuditLogs,
+  fetchIncidentTotalCount,
   seedSampleIncidentsToFirestore,
+  subscribeToIncidents,
 } from "@/lib/firestoreStore";
 import {
   ChartLegend,
@@ -50,8 +55,10 @@ import {
   CHART_PALETTE,
   CHART_SERIES_COLORS,
   formatDateTime,
+  formatDurationMinutes,
   formatLabel,
   formatShortDate,
+  formatUserFriendlyError,
   severityBadgeClass,
   severityColorHex,
   statusBadgeClass,
@@ -69,29 +76,87 @@ export default function DashboardPage() {
   const { user, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const [seeding, setSeeding] = useState(false);
+  const [incidents, setIncidents] = useState<FirestoreIncidentRecord[]>([]);
+  const [totalStoredCount, setTotalStoredCount] = useState(0);
+  const [auditTrail, setAuditTrail] = useState<FirestoreAuditLog[]>([]);
+  const [isLoading, setIsLoading] = useState(Boolean(user?.uid));
+  const [error, setError] = useState<Error | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["dashboard-analytics", user?.uid, isAdmin],
-    enabled: Boolean(user?.uid),
-    queryFn: () =>
-      fetchDashboardAnalyticsFromFirestore({
-        uid: user!.uid,
-        isAdmin,
-      }),
-  });
+  useEffect(() => {
+    if (!user?.uid) {
+      setIncidents([]);
+      setTotalStoredCount(0);
+      setAuditTrail([]);
+      setIsLoading(false);
+      setError(null);
+      return;
+    }
+
+    setIsLoading(true);
+    setError(null);
+
+    void fetchIncidentTotalCount({ uid: user.uid, isAdmin }).then((count) => {
+      setTotalStoredCount(count);
+    });
+
+    if (isAdmin) {
+      void fetchAuditLogs({ uid: user.uid, isAdmin: true, limitCount: 15 })
+        .then((logs) => setAuditTrail(logs))
+        .catch(() => {
+          // Audit log summary is non-blocking on the main dashboard
+        });
+    }
+
+    const unsubscribe = subscribeToIncidents({
+      uid: user.uid,
+      isAdmin,
+      limitCount: 250,
+      onData: (rows) => {
+        setIncidents(rows);
+        setTotalStoredCount((prev) => Math.max(prev, rows.length));
+        setIsLoading(false);
+        setError(null);
+      },
+      onError: (err) => {
+        setError(err);
+        setIsLoading(false);
+      },
+    });
+
+    return () => unsubscribe();
+  }, [user?.uid, isAdmin, retryCount]);
+
+  const data = useMemo(
+    () =>
+      buildDashboardAnalyticsFromIncidents(
+        incidents,
+        Math.max(totalStoredCount, incidents.length),
+        auditTrail
+      ),
+    [incidents, totalStoredCount, auditTrail]
+  );
 
   const handleSeedSamples = async () => {
     if (!user?.uid || !isAdmin) return;
     setSeeding(true);
     try {
-      const count = await seedSampleIncidentsToFirestore(user.uid);
-      toast.success(`Saved ${count} sample campus incidents to Firestore.`);
+      const result = await seedSampleIncidentsToFirestore(user.uid);
+      if (result.created === 0) {
+        toast.info(`All ${result.skipped} sample records are already present.`);
+      } else {
+        toast.success(
+          `Loaded ${result.created} sample record${result.created === 1 ? "" : "s"}${
+            result.skipped > 0 ? ` (${result.skipped} already present)` : ""
+          }.`
+        );
+      }
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
       queryClient.invalidateQueries({ queryKey: ["review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to seed sample incidents.");
+      toast.error(formatUserFriendlyError(err, "Failed to load sample records."));
     } finally {
       setSeeding(false);
     }
@@ -104,22 +169,21 @@ export default function DashboardPage() {
   if (user?.uid && error) {
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Command center data unavailable."}
-        onRetry={() => refetch()}
+        message={formatUserFriendlyError(error, "Command center data unavailable.")}
+        onRetry={() => setRetryCount((n) => n + 1)}
       />
     );
   }
 
   // Public visitor Command Center — emergency-first, zero login required, strictly scoped to visitor's own reports
   if (!isAdmin) {
-    const myReports = data?.recent_incidents || [];
-    const myTotal = data?.stats.total_incidents ?? 0;
-    const myOpen = data?.stats.in_progress ?? 0;
-    const myResolved = data?.stats.resolved ?? 0;
+    const myReports = data.recent_incidents;
+    const myTotal = data.stats.total_incidents;
+    const myOpen = data.stats.in_progress;
+    const myResolved = data.stats.resolved;
 
     return (
       <div className="space-y-6">
-        {/* Hero Overview with prominent Report Incident action */}
         <PageCard className="p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2.5 max-w-2xl">
             <div className="text-xs font-medium text-primary">
@@ -129,17 +193,17 @@ export default function DashboardPage() {
               Report campus safety concerns immediately—no sign-in required.
             </h2>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              Submit an identified or anonymous report in seconds, receive guidance right away, and track progress on your submitted reports from this browser session.
+              Submit an identified or anonymous report in seconds, receive practical safety steps right away, and track updates on reports sent from this browser.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-            <Button asChild size="lg">
+            <Button asChild size="lg" className="min-h-[44px]">
               <Link to="/report">
                 <FilePlus2 className="h-4 w-4" />
                 Report Incident
               </Link>
             </Button>
-            <Button asChild variant="outline" size="lg">
+            <Button asChild variant="outline" size="lg" className="min-h-[44px]">
               <Link to="/history">
                 <History className="h-4 w-4" />
                 My Submitted Reports
@@ -148,7 +212,6 @@ export default function DashboardPage() {
           </div>
         </PageCard>
 
-        {/* Calm, accessible emergency guidance (no fabricated numbers) */}
         <PageCard className="p-5 sm:p-6 border-[#A6322B]/30 bg-[#A6322B]/6 dark:bg-[#A6322B]/14">
           <div className="flex flex-col sm:flex-row sm:items-start gap-4">
             <div className="h-10 w-10 rounded-lg bg-[#A6322B]/14 border border-[#A6322B]/25 flex items-center justify-center text-[#8F2822] dark:text-[#F09A94] shrink-0">
@@ -159,13 +222,12 @@ export default function DashboardPage() {
                 Emergency Guidance
               </h3>
               <p className="text-xs sm:text-sm text-foreground/85 leading-relaxed">
-                If this is a life-threatening emergency, active threat, or urgent medical situation, move to a safe location and contact your local emergency services or campus safety desk first. This online portal is designed for incident documentation, triage, and follow-up.
+                If this is a life-threatening emergency, active threat, or urgent medical situation, move to a safe location and call emergency services or campus security first. Submitting a report online does not dispatch responders automatically.
               </p>
             </div>
           </div>
         </PageCard>
 
-        {/* Visitor's own report counts */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <PageCard className="p-5 flex items-start justify-between gap-3">
             <div>
@@ -201,7 +263,7 @@ export default function DashboardPage() {
               <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground mt-1">
                 {myResolved}
               </div>
-              <div className="text-xs text-muted-foreground mt-1">Closed or completed</div>
+              <div className="text-xs text-muted-foreground mt-1">Closed by campus safety</div>
             </div>
             <div className="p-2 rounded-lg border text-[#3A5D46] dark:text-[#B4D8BF] bg-[#4F7A5D]/12 border-[#4F7A5D]/25 shrink-0">
               <CheckCircle2 className="h-4 w-4" />
@@ -209,7 +271,6 @@ export default function DashboardPage() {
           </PageCard>
         </div>
 
-        {/* Visitor's own recent reports */}
         <PageCard className="overflow-hidden">
           <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-4">
             <div>
@@ -217,7 +278,7 @@ export default function DashboardPage() {
                 Your Recent Reports
               </h3>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Only reports submitted from your current session are visible here.
+                Only reports submitted from your current browser session are visible here.
               </p>
             </div>
             <Link
@@ -274,10 +335,10 @@ export default function DashboardPage() {
                     No reports submitted yet
                   </p>
                   <p className="text-xs text-muted-foreground max-w-sm mx-auto leading-relaxed">
-                    When you submit a campus safety report, it will appear here so you can check its progress and reference number.
+                    When you submit a campus safety report, it will appear here so you can check its status and reference number.
                   </p>
                 </div>
-                <Button asChild size="sm">
+                <Button asChild size="sm" className="min-h-[44px] sm:min-h-[36px]">
                   <Link to="/report">
                     <FilePlus2 className="h-3.5 w-3.5" />
                     Submit a Report
@@ -288,27 +349,26 @@ export default function DashboardPage() {
           </div>
         </PageCard>
 
-        {/* How reporting works */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <PageCard className="p-5 space-y-1.5">
             <div className="font-mono text-xs font-semibold text-primary">01</div>
             <h4 className="text-sm font-semibold text-foreground">Submit Quickly</h4>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Share what happened and where. Identified reporting is the default so staff can follow up, with anonymous reporting always available.
+              Describe what happened and pick a location. You can include contact details so staff can follow up, or report anonymously.
             </p>
           </PageCard>
           <PageCard className="p-5 space-y-1.5">
             <div className="font-mono text-xs font-semibold text-primary">02</div>
-            <h4 className="text-sm font-semibold text-foreground">Private Identity Storage</h4>
+            <h4 className="text-sm font-semibold text-foreground">Separate Private Record</h4>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              If you share your name or contact details, they are isolated in a protected private record accessible only to you and the authorized administrator.
+              Optional contact details are stored separately from the incident summary and visible only to you and the verified administrator.
             </p>
           </PageCard>
           <PageCard className="p-5 space-y-1.5">
             <div className="font-mono text-xs font-semibold text-primary">03</div>
-            <h4 className="text-sm font-semibold text-foreground">Track Your Status</h4>
+            <h4 className="text-sm font-semibold text-foreground">Check Your Status</h4>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Return to Incident History in this browser to inspect your report timeline, recommended steps, and resolution updates.
+              Open Incident History in this browser to see live updates on your submitted reports and suggested safety steps.
             </p>
           </PageCard>
         </div>
@@ -316,18 +376,9 @@ export default function DashboardPage() {
     );
   }
 
-  if (!data) {
-    return (
-      <ErrorState
-        message="Dashboard analytics unavailable."
-        onRetry={() => refetch()}
-      />
-    );
-  }
+  const { stats, distributions, time_series, recent_incidents, trends, safeguards } = data;
 
-  const { stats, distributions, time_series, recent_incidents, trends, compliance } = data;
-
-  const typeData = Object.entries(distributions?.types || {}).map(([key, value]) => ({
+  const typeData = Object.entries(distributions.types || {}).map(([key, value]) => ({
     name: formatLabel(key),
     value: Number(value),
   }));
@@ -336,10 +387,10 @@ export default function DashboardPage() {
   const severityData = severityOrder.map((sev) => ({
     name: formatLabel(sev),
     key: sev,
-    incidents: Number(distributions?.severity?.[sev] || 0),
+    incidents: Number(distributions.severity?.[sev] || 0),
   }));
 
-  const activePriority = [...recent_incidents]
+  const activePriority = [...incidents]
     .filter((inc) => inc.status === "unresolved" || inc.status === "in_progress")
     .sort((a, b) => {
       const rankDiff =
@@ -349,10 +400,12 @@ export default function DashboardPage() {
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
 
-  const resolvedTotal = distributions?.status?.resolved ?? stats.resolved;
-  const openTotal = distributions?.status?.unresolved ?? stats.in_progress;
+  const resolvedTotal = distributions.status.resolved;
+  const openTotal = distributions.status.unresolved;
   const combinedTotal = Math.max(1, resolvedTotal + openTotal);
   const resolvedPercent = Math.round((resolvedTotal / combinedTotal) * 100);
+
+  const avgResLabel = formatDurationMinutes(stats.avg_resolution_time_minutes);
 
   const statCards = [
     {
@@ -387,12 +440,16 @@ export default function DashboardPage() {
         "text-[#3A5D46] dark:text-[#B4D8BF] bg-[#4F7A5D]/12 border-[#4F7A5D]/25",
     },
     {
-      label: "Avg Confidence",
-      value: `${stats.avg_response_score}%`,
-      change: trends.response_score_change,
-      icon: TrendingUp,
+      label: "Avg Resolution Time",
+      value: avgResLabel,
+      change:
+        stats.avg_confidence_score !== null
+          ? `AI confidence: ${stats.avg_confidence_score}% (${stats.gemini_scored_count})`
+          : "Based on resolved timestamps",
+      icon: Timer,
       accent:
         "text-[#9E4320] dark:text-[#F2AE8F] bg-[#C65D35]/12 border-[#C65D35]/25",
+      compact: avgResLabel === "Not enough data",
     },
   ];
 
@@ -408,18 +465,19 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {stats.total_incidents === 0 && (
+          {stats.total_stored_count === 0 && (
             <Button
               type="button"
               variant="outline"
+              className="min-h-[44px] sm:min-h-[36px]"
               disabled={seeding}
               onClick={() => void handleSeedSamples()}
             >
               <Database className="h-4 w-4 text-primary" />
-              {seeding ? "Loading..." : "Load Sample Incidents"}
+              {seeding ? "Loading..." : "Load Sample Data (Admin)"}
             </Button>
           )}
-          <Button asChild>
+          <Button asChild className="min-h-[44px] sm:min-h-[36px]">
             <Link to="/report">
               <FilePlus2 className="h-4 w-4" />
               Report Incident
@@ -446,7 +504,13 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div>
-                <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground">
+                <div
+                  className={
+                    card.compact
+                      ? "text-lg leading-tight font-bold text-muted-foreground"
+                      : "text-[28px] leading-tight font-bold tabular-nums text-foreground"
+                  }
+                >
                   {card.value}
                 </div>
                 <div className="text-xs text-muted-foreground mt-1">{card.change}</div>
@@ -493,6 +557,12 @@ export default function DashboardPage() {
                       label={formatLabel(inc.severity)}
                       className={severityBadgeClass(inc.severity)}
                     />
+                    {inc.isSampleData && (
+                      <StatusBadge
+                        label="Sample Data"
+                        className="bg-beige text-beige-foreground border-border"
+                      />
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground line-clamp-1">
                     {inc.description}
@@ -549,7 +619,12 @@ export default function DashboardPage() {
                     {formatLabel(inc.incident_type)} — {inc.location}
                   </div>
                   <div className="text-xs text-muted-foreground tabular-nums">
-                    {formatDateTime(inc.created_at)} · {Math.round(inc.confidence_score || 0)}% confidence
+                    {formatDateTime(inc.created_at)}
+                    {inc.source === "gemini" && typeof inc.confidenceScore === "number"
+                      ? ` · ${Math.round(inc.confidenceScore)}% AI confidence`
+                      : inc.source === "heuristic_fallback"
+                      ? " · Basic safety check"
+                      : ""}
                   </div>
                 </div>
                 <StatusBadge
@@ -599,7 +674,7 @@ export default function DashboardPage() {
           <div className="mb-4">
             <h3 className="text-base font-semibold text-foreground">7-Day Incident Trends</h3>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Daily reported volume compared against resolved incidents
+              Daily reported volume compared against resolved incidents (local dates)
             </p>
           </div>
           <div className="h-72 w-full">
@@ -695,7 +770,7 @@ export default function DashboardPage() {
         </PageCard>
       </div>
 
-      {/* Severity Distribution + Policy Compliance */}
+      {/* Severity Distribution + Data & Review Safeguards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <PageCard className="p-5">
           <div className="mb-4">
@@ -736,41 +811,25 @@ export default function DashboardPage() {
         <PageCard className="p-5 flex flex-col">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <h3 className="text-base font-semibold text-foreground">Policy Compliance</h3>
+              <h3 className="text-base font-semibold text-foreground">Data &amp; Review Safeguards</h3>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Privacy, escalation, and audit safeguards
+                How stored reports and contact details are protected
               </p>
             </div>
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-success/12 border border-success/25 text-[#3A5D46] dark:text-[#B4D8BF] shrink-0">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span className="text-xs font-bold tabular-nums">
-                {compliance.overall_score.overall_score}% ({compliance.overall_score.grade})
-              </span>
-            </div>
+            <ShieldCheck className="h-5 w-5 text-success shrink-0" />
           </div>
 
           <div className="divide-y divide-border flex-1">
-            {compliance.policy_checks.map((check) => (
-              <div key={check.policy} className="py-3.5 first:pt-1 last:pb-0">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="text-sm font-medium text-foreground">{check.policy}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-xs font-semibold tabular-nums text-foreground">
-                      {check.score}%
-                    </span>
-                    <StatusBadge
-                      label={formatLabel(check.status)}
-                      className={statusBadgeClass(check.status)}
-                    />
-                  </div>
-                </div>
-                <p className="text-xs text-muted-foreground">{check.description}</p>
-                <div className="mt-2 h-1.5 w-full rounded-full bg-muted overflow-hidden">
-                  <div
-                    className="h-full bg-success rounded-full transition-all duration-300"
-                    style={{ width: `${Math.min(100, check.score)}%` }}
+            {safeguards.map((item) => (
+              <div key={item.title} className="py-3.5 first:pt-1 last:pb-0 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-foreground">{item.title}</span>
+                  <StatusBadge
+                    label={item.status}
+                    className={statusBadgeClass(item.status)}
                   />
                 </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">{item.description}</p>
               </div>
             ))}
           </div>
@@ -802,7 +861,7 @@ export default function DashboardPage() {
                 <th className="py-3 px-4">Location</th>
                 <th className="py-3 px-4">Severity</th>
                 <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Confidence</th>
+                <th className="py-3 px-4 text-right">Source / Confidence</th>
                 <th className="py-3 px-4 text-right">Reported</th>
               </tr>
             </thead>
@@ -813,7 +872,15 @@ export default function DashboardPage() {
                     {inc.id}
                   </td>
                   <td className="py-3 px-4 font-medium text-foreground whitespace-nowrap">
-                    {formatLabel(inc.incident_type)}
+                    <div className="inline-flex items-center gap-2">
+                      <span>{formatLabel(inc.incident_type)}</span>
+                      {inc.isSampleData && (
+                        <StatusBadge
+                          label="Sample"
+                          className="bg-beige text-beige-foreground border-border"
+                        />
+                      )}
+                    </div>
                   </td>
                   <td className="py-3 px-4 text-muted-foreground">{inc.location}</td>
                   <td className="py-3 px-4">
@@ -828,8 +895,10 @@ export default function DashboardPage() {
                       className={statusBadgeClass(inc.status)}
                     />
                   </td>
-                  <td className="py-3 px-4 text-right font-medium tabular-nums text-foreground">
-                    {Math.round(inc.confidence_score || 0)}%
+                  <td className="py-3 px-4 text-right text-xs font-medium tabular-nums text-foreground">
+                    {inc.source === "gemini" && typeof inc.confidenceScore === "number"
+                      ? `${Math.round(inc.confidenceScore)}% (AI)`
+                      : "Basic check"}
                   </td>
                   <td className="py-3 px-4 text-right text-xs text-muted-foreground tabular-nums whitespace-nowrap">
                     {formatDateTime(inc.created_at)}
@@ -839,7 +908,7 @@ export default function DashboardPage() {
               {recent_incidents.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-muted-foreground">
-                    No incidents stored yet. Submit a report or load sample incidents above.
+                    No incidents stored yet. Submit a report or load sample data above.
                   </td>
                 </tr>
               )}
@@ -852,8 +921,16 @@ export default function DashboardPage() {
             <div key={inc.id} className="p-4 space-y-2">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="font-semibold text-sm text-foreground">
-                    {formatLabel(inc.incident_type)}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-sm text-foreground">
+                      {formatLabel(inc.incident_type)}
+                    </span>
+                    {inc.isSampleData && (
+                      <StatusBadge
+                        label="Sample"
+                        className="bg-beige text-beige-foreground border-border"
+                      />
+                    )}
                   </div>
                   <div className="font-mono text-[11px] text-muted-foreground">{inc.id}</div>
                 </div>
@@ -864,7 +941,11 @@ export default function DashboardPage() {
               </div>
               <div className="text-xs text-muted-foreground">
                 {inc.location} · {formatShortDate(inc.created_at)} ·{" "}
-                <span className="tabular-nums">{Math.round(inc.confidence_score || 0)}% confidence</span>
+                <span className="tabular-nums">
+                  {inc.source === "gemini" && typeof inc.confidenceScore === "number"
+                    ? `${Math.round(inc.confidenceScore)}% AI confidence`
+                    : "Basic check"}
+                </span>
               </div>
               <div>
                 <StatusBadge

@@ -1,6 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Search,
@@ -13,21 +13,23 @@ import {
   MapPin,
   FilePlus2,
   Activity,
-  KeyRound,
   Loader2,
   UserX,
   AlertCircle,
   RefreshCw,
+  FileImage,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
   FirestoreIncidentRecord,
   fetchIncidentReporterPrivate,
-  fetchIncidents,
+  fetchIncidentTotalCount,
   markIncidentSpamInFirestore,
   resolveIncidentInFirestore,
+  subscribeToIncidents,
 } from "@/lib/firestoreStore";
 import { BLUEPRINT_LIMITS } from "@/lib/incidentEngine";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   ErrorState,
   PageCard,
@@ -55,6 +57,7 @@ import {
   formatDateTime,
   formatLabel,
   formatShortDate,
+  formatUserFriendlyError,
   severityBadgeClass,
   statusBadgeClass,
 } from "@/lib/utils";
@@ -67,67 +70,73 @@ const SEVERITY_ORDER: Record<string, number> = {
   low: 1,
 };
 
-interface TrackedReportStatus {
-  incidentId: string;
-  incidentType: string;
-  severity: string;
-  status: string;
-  location: string;
-  createdAt: string;
-  updatedAt?: string;
-}
+const PAGE_STEP = 25;
 
 export default function IncidentHistoryPage() {
   const { user, isAdmin, sessionError, retryingSession, retryAnonymousSession, endGuestSession } =
     useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+
   const [statusFilter, setStatusFilter] = useState("all");
   const [severityFilter, setSeverityFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [sortBy, setSortBy] = useState<"newest" | "oldest" | "severity" | "confidence">("newest");
+  const [sortBy, setSortBy] = useState<"newest" | "oldest" | "severity">("newest");
   const [search, setSearch] = useState("");
+
+  const [allRecords, setAllRecords] = useState<FirestoreIncidentRecord[]>([]);
+  const [loadedLimit, setLoadedLimit] = useState(PAGE_STEP);
+  const [hasMore, setHasMore] = useState(false);
+  const [totalStoredCount, setTotalStoredCount] = useState<number | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+
   const [selected, setSelected] = useState<FirestoreIncidentRecord | null>(null);
   const [privateReporter, setPrivateReporter] = useState<Record<string, unknown> | null>(null);
   const [resolutionFeedback, setResolutionFeedback] = useState("");
 
-  // Cross-device tracking recovery state
-  const [trackOpen, setTrackOpen] = useState(false);
-  const [trackRef, setTrackRef] = useState("");
-  const [trackCode, setTrackCode] = useState("");
-  const [trackLoading, setTrackLoading] = useState(false);
-  const [trackError, setTrackError] = useState<string | null>(null);
-  const [trackedResult, setTrackedResult] = useState<TrackedReportStatus | null>(null);
+  const [confirmEndSessionOpen, setConfirmEndSessionOpen] = useState(false);
   const [endingSession, setEndingSession] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    type: "resolve" | "spam";
+    incident: FirestoreIncidentRecord;
+  } | null>(null);
 
-  // Strictly scoped to user.uid when not admin; admins load all campus incidents under Firestore rules.
-  const { data = [], isLoading, error, refetch } = useQuery({
-    queryKey: ["incident-history", user?.uid, isAdmin, statusFilter, severityFilter],
-    enabled: Boolean(user?.uid),
-    queryFn: () =>
-      fetchIncidents({
-        uid: user!.uid,
-        isAdmin,
-        statusFilter,
-        severityFilter,
-        limitCount: 100,
-      }),
-  });
+  // Live subscription with automatic unsubscribe cleanup and expandable pagination
+  useEffect(() => {
+    if (!user?.uid) {
+      setAllRecords([]);
+      setIsLoading(false);
+      return;
+    }
 
-  // Unfiltered summary query for compact counts
-  const { data: allForSummary = data } = useQuery({
-    queryKey: ["incident-history-summary", user?.uid, isAdmin],
-    enabled: Boolean(user?.uid),
-    queryFn: () =>
-      fetchIncidents({
-        uid: user!.uid,
-        isAdmin,
-        statusFilter: "all",
-        severityFilter: "all",
-        limitCount: 100,
-      }),
-    staleTime: 15000,
-  });
+    setIsLoading((prev) => (allRecords.length === 0 ? true : prev));
+    setError(null);
+
+    const unsubscribe = subscribeToIncidents({
+      uid: user.uid,
+      isAdmin,
+      limitCount: loadedLimit,
+      onData: (rows, more) => {
+        setAllRecords(rows);
+        setHasMore(more);
+        setIsLoading(false);
+        setError(null);
+      },
+      onError: (err) => {
+        setError(formatUserFriendlyError(err, "Unable to load reports right now."));
+        setIsLoading(false);
+      },
+    });
+
+    fetchIncidentTotalCount({ uid: user.uid, isAdmin })
+      .then((count) => setTotalStoredCount(count))
+      .catch(() => {});
+
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, isAdmin, loadedLimit, retryCount]);
 
   const openInspect = async (inc: FirestoreIncidentRecord) => {
     setSelected(inc);
@@ -139,63 +148,30 @@ export default function IncidentHistoryPage() {
     }
   };
 
-  // Auto-open the submitted report when redirected via /history?open=<incidentId>
+  // Auto-open submitted report when redirected via /history?open=<incidentId>
   useEffect(() => {
     const openId = searchParams.get("open");
-    if (!openId || data.length === 0) return;
-    const match = data.find((inc) => inc.id === openId);
+    if (!openId || allRecords.length === 0) return;
+    const match = allRecords.find((inc) => inc.id === openId);
     if (match) {
       void openInspect(match);
       const next = new URLSearchParams(searchParams);
       next.delete("open");
       setSearchParams(next, { replace: true });
     }
-  }, [data, searchParams, setSearchParams]);
+  }, [allRecords, searchParams, setSearchParams]);
 
-  const handleTrackLookup = async (e: FormEvent) => {
-    e.preventDefault();
-    setTrackLoading(true);
-    setTrackError(null);
-    setTrackedResult(null);
-    try {
-      const res = await fetch("/api/v1/tracking/lookup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          incidentId: trackRef.trim(),
-          trackingCode: trackCode.trim(),
-        }),
-      });
-      const payload = (await res.json()) as {
-        error?: string;
-        report?: TrackedReportStatus;
-      };
-      if (!res.ok) {
-        setTrackError(payload.error || "Unable to verify tracking credentials.");
-        return;
-      }
-      if (payload.report) {
-        setTrackedResult(payload.report);
-      } else {
-        setTrackError("No matching report status returned.");
-      }
-    } catch {
-      setTrackError("Could not reach the tracking verification endpoint. Please try again.");
-    } finally {
-      setTrackLoading(false);
-    }
-  };
-
-  const handleResetGuestSession = async () => {
+  const handleConfirmEndGuestSession = async () => {
     setEndingSession(true);
     try {
       await endGuestSession();
       queryClient.clear();
       setSelected(null);
       setPrivateReporter(null);
-      toast.success("Guest session ended. Previous reports were cleared from this browser session.");
+      setConfirmEndSessionOpen(false);
+      toast.success("Guest session cleared. Your previous session reports are no longer shown here.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not end guest session.");
+      toast.error(formatUserFriendlyError(err, "Could not end guest session."));
     } finally {
       setEndingSession(false);
     }
@@ -210,17 +186,17 @@ export default function IncidentHistoryPage() {
         feedback,
       }),
     onSuccess: () => {
-      toast.success("Incident resolved and logged.");
+      toast.success("Report resolved and logged.");
+      setConfirmAction(null);
       setSelected(null);
       setResolutionFeedback("");
-      queryClient.invalidateQueries({ queryKey: ["incident-history"] });
-      queryClient.invalidateQueries({ queryKey: ["incident-history-summary"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to resolve incident.");
+      setConfirmAction(null);
+      toast.error(formatUserFriendlyError(err, "Could not resolve this report."));
     },
   });
 
@@ -229,18 +205,19 @@ export default function IncidentHistoryPage() {
       markIncidentSpamInFirestore({
         incidentId: id,
         uid: user!.uid,
-        reason: "Manual admin review",
+        reason: "Marked as spam during manual review",
       }),
     onSuccess: () => {
-      toast.success("Incident flagged as spam.");
+      toast.success("Report flagged as spam.");
+      setConfirmAction(null);
       setSelected(null);
-      queryClient.invalidateQueries({ queryKey: ["incident-history"] });
-      queryClient.invalidateQueries({ queryKey: ["incident-history-summary"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to mark as spam.");
+      setConfirmAction(null);
+      toast.error(formatUserFriendlyError(err, "Could not mark this report as spam."));
     },
   });
 
@@ -248,15 +225,17 @@ export default function IncidentHistoryPage() {
   if (error) {
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Unable to load incident history."}
-        onRetry={() => refetch()}
+        message={error}
+        onRetry={() => setRetryCount((n) => n + 1)}
       />
     );
   }
 
   const term = search.trim().toLowerCase();
-  const filtered = data
+  const filtered = allRecords
     .filter((inc) => {
+      if (statusFilter !== "all" && inc.status !== statusFilter) return false;
+      if (severityFilter !== "all" && inc.severity !== severityFilter) return false;
       if (categoryFilter !== "all" && inc.incidentType !== categoryFilter) return false;
       if (!term) return true;
       return (
@@ -277,13 +256,10 @@ export default function IncidentHistoryPage() {
         if (diff !== 0) return diff;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       }
-      if (sortBy === "confidence") {
-        return (a.confidenceScore || 0) - (b.confidenceScore || 0);
-      }
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
 
-  const summarySource = allForSummary.filter((inc) => inc.status !== "spam");
+  const summarySource = allRecords.filter((inc) => inc.status !== "spam");
   const totalCount = summarySource.length;
   const activeCount = summarySource.filter((inc) => inc.status === "unresolved").length;
   const inProgressCount = summarySource.filter((inc) => inc.status === "in_progress").length;
@@ -296,12 +272,12 @@ export default function IncidentHistoryPage() {
       done: true,
     },
     {
-      label: inc.humanReviewRequired ? "Human Review Queue" : "Automated Triage",
+      label: inc.humanReviewRequired ? "Queued for Admin Review" : "Saved for Follow-Up",
       detail: inc.humanReviewRequired
-        ? inc.reviewExplanation || "Escalated for administrative verification"
+        ? "Flagged for administrator verification"
         : inc.source === "gemini"
-        ? "Classified via Gemini AI"
-        : "Classified via heuristic rules",
+        ? "Sorted by automated review"
+        : "Sorted by basic safety check",
       done: true,
     },
     {
@@ -309,16 +285,16 @@ export default function IncidentHistoryPage() {
         inc.status === "resolved"
           ? "Resolved"
           : inc.status === "spam"
-          ? "Flagged as Spam"
+          ? "Marked as Spam"
           : inc.status === "in_progress"
           ? "In Progress"
-          : "Awaiting Resolution",
+          : "Awaiting Admin Review",
       detail:
         inc.status === "resolved"
-          ? `${inc.resolvedBy || "Safety Team"}${inc.resolvedAt ? ` · ${formatDateTime(inc.resolvedAt)}` : ""}`
+          ? `${inc.resolvedBy || "Safety Administrator"}${inc.resolvedAt ? ` · ${formatDateTime(inc.resolvedAt)}` : ""}`
           : inc.status === "spam"
           ? inc.spamReason || "Moderated during review"
-          : "Active in campus safety tracking",
+          : "Open in campus safety queue",
       done: inc.status === "resolved" || inc.status === "spam",
     },
   ];
@@ -334,42 +310,30 @@ export default function IncidentHistoryPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            {isAdmin ? "Incident History & Tracking" : "My Submitted Reports"}
+            {isAdmin ? "Incident History" : "My Reports"}
           </h2>
           <p className="text-sm text-muted-foreground">
             {isAdmin
-              ? "Administrator view: search, filter, inspect, and resolve all campus safety records."
-              : "Reports submitted from your current browser session. Only you and the safety administrator can view them."}
+              ? "Live view of all campus reports. Search, filter, inspect, and resolve records."
+              : "Reports submitted from this browser. Only you and the safety administrator can view them."}
           </p>
         </div>
         {!isAdmin && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setTrackError(null);
-                setTrackedResult(null);
-                setTrackOpen(true);
-              }}
-            >
-              <KeyRound className="h-4 w-4 text-primary" />
-              Track a Report
-            </Button>
             {user?.isAnonymous && (
               <Button
                 type="button"
                 variant="subtle"
                 size="sm"
                 disabled={endingSession}
-                onClick={() => void handleResetGuestSession()}
+                onClick={() => setConfirmEndSessionOpen(true)}
+                className="min-h-[44px] sm:min-h-[36px]"
               >
                 <UserX className="h-4 w-4" />
-                {endingSession ? "Clearing..." : "End Guest Session"}
+                End Guest Session
               </Button>
             )}
-            <Button asChild size="sm">
+            <Button asChild size="sm" className="min-h-[44px] sm:min-h-[36px]">
               <Link to="/report">
                 <FilePlus2 className="h-4 w-4" />
                 New Report
@@ -391,7 +355,7 @@ export default function IncidentHistoryPage() {
             size="sm"
             disabled={retryingSession}
             onClick={() => void retryAnonymousSession()}
-            className="shrink-0"
+            className="shrink-0 min-h-[44px] sm:min-h-[36px]"
           >
             {retryingSession ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -407,7 +371,7 @@ export default function IncidentHistoryPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <PageCard className="p-4 flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-muted-foreground">Total</div>
+            <div className="text-xs font-medium text-muted-foreground">Loaded</div>
             <div className="text-2xl font-bold tabular-nums text-foreground mt-0.5">
               {totalCount}
             </div>
@@ -418,7 +382,7 @@ export default function IncidentHistoryPage() {
         </PageCard>
         <PageCard className="p-4 flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-muted-foreground">Active</div>
+            <div className="text-xs font-medium text-muted-foreground">Open</div>
             <div className="text-2xl font-bold tabular-nums text-foreground mt-0.5">
               {activeCount}
             </div>
@@ -459,13 +423,13 @@ export default function IncidentHistoryPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by reference ID, location, category, or description..."
-            className="pl-9"
-            aria-label="Search incidents"
+            className="pl-9 min-h-[44px]"
+            aria-label="Search reports"
           />
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger aria-label="Filter by status">
+            <SelectTrigger aria-label="Filter by status" className="min-h-[44px]">
               <SelectValue placeholder="All Statuses" />
             </SelectTrigger>
             <SelectContent>
@@ -478,11 +442,11 @@ export default function IncidentHistoryPage() {
           </Select>
 
           <Select value={severityFilter} onValueChange={setSeverityFilter}>
-            <SelectTrigger aria-label="Filter by severity">
-              <SelectValue placeholder="All Severities" />
+            <SelectTrigger aria-label="Filter by urgency" className="min-h-[44px]">
+              <SelectValue placeholder="All Urgencies" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Severities</SelectItem>
+              <SelectItem value="all">All Urgencies</SelectItem>
               <SelectItem value="critical">Critical</SelectItem>
               <SelectItem value="high">High</SelectItem>
               <SelectItem value="medium">Medium</SelectItem>
@@ -491,7 +455,7 @@ export default function IncidentHistoryPage() {
           </Select>
 
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger aria-label="Filter by category">
+            <SelectTrigger aria-label="Filter by category" className="min-h-[44px]">
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
             <SelectContent>
@@ -508,30 +472,30 @@ export default function IncidentHistoryPage() {
 
           <Select
             value={sortBy}
-            onValueChange={(v) =>
-              setSortBy(v as "newest" | "oldest" | "severity" | "confidence")
-            }
+            onValueChange={(v) => setSortBy(v as "newest" | "oldest" | "severity")}
           >
-            <SelectTrigger aria-label="Sort incidents">
+            <SelectTrigger aria-label="Sort reports" className="min-h-[44px]">
               <SelectValue placeholder="Sort by" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="newest">Sort: Newest First</SelectItem>
               <SelectItem value="oldest">Sort: Oldest First</SelectItem>
-              <SelectItem value="severity">Sort: Highest Severity</SelectItem>
-              {isAdmin && <SelectItem value="confidence">Sort: Lowest Confidence</SelectItem>}
+              <SelectItem value="severity">Sort: Highest Urgency</SelectItem>
             </SelectContent>
           </Select>
         </div>
       </PageCard>
 
       <PageCard className="overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-border flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <div className="px-5 py-3.5 border-b border-border flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>
             Showing{" "}
             <span className="font-semibold text-foreground tabular-nums">{filtered.length}</span>{" "}
-            of <span className="tabular-nums">{data.length}</span>{" "}
-            {isAdmin ? "campus records" : "submitted reports"}
+            of{" "}
+            <span className="tabular-nums">
+              {totalStoredCount !== null ? Math.max(totalStoredCount, allRecords.length) : allRecords.length}
+            </span>{" "}
+            {isAdmin ? "total records" : "reports in this browser"}
           </span>
           {hasFilters && (
             <button
@@ -549,15 +513,15 @@ export default function IncidentHistoryPage() {
           )}
         </div>
 
-        {/* Streamlined Desktop Table (technical AI confidence moved into detail dialog) */}
+        {/* Desktop Table */}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-muted/40 text-left text-xs font-medium text-muted-foreground">
                 <th className="py-3.5 px-4">Reference ID</th>
-                <th className="py-3.5 px-4">Incident</th>
+                <th className="py-3.5 px-4">Report</th>
                 <th className="py-3.5 px-4">Location</th>
-                <th className="py-3.5 px-4">Severity</th>
+                <th className="py-3.5 px-4">Urgency</th>
                 <th className="py-3.5 px-4">Status</th>
                 <th className="py-3.5 px-4 text-right">Submitted</th>
                 <th className="py-3.5 px-4 text-right">Action</th>
@@ -572,6 +536,11 @@ export default function IncidentHistoryPage() {
                 >
                   <td className="py-4 px-4 font-mono text-xs text-muted-foreground whitespace-nowrap">
                     {inc.id}
+                    {inc.isSampleData && (
+                      <span className="block text-[10px] font-sans text-primary font-medium">
+                        Sample Data
+                      </span>
+                    )}
                   </td>
                   <td className="py-4 px-4 max-w-xs">
                     <div className="font-semibold text-foreground">
@@ -620,12 +589,12 @@ export default function IncidentHistoryPage() {
                   <td colSpan={7} className="py-14 text-center">
                     <FileText className="h-8 w-8 mx-auto text-muted-foreground/50 mb-2.5" />
                     <p className="text-sm font-semibold text-foreground">
-                      {hasFilters ? "No matching reports" : "No submitted reports yet"}
+                      {hasFilters ? "No matching reports" : "No reports yet"}
                     </p>
                     <p className="text-xs text-muted-foreground mt-1 mb-4">
                       {hasFilters
-                        ? "Try adjusting your search query or filters."
-                        : "Submit a campus safety report to track its status here."}
+                        ? "Try clearing your search or filters."
+                        : "Submit a report to check its status here."}
                     </p>
                     {!hasFilters && (
                       <Button asChild size="sm">
@@ -649,14 +618,17 @@ export default function IncidentHistoryPage() {
               key={inc.id}
               type="button"
               onClick={() => void openInspect(inc)}
-              className="w-full text-left p-4 space-y-2.5 hover:bg-muted/35 transition-colors"
+              className="w-full text-left p-4 space-y-2.5 hover:bg-muted/35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-semibold text-sm text-foreground">
                     {formatLabel(inc.incidentType)}
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground">{inc.id}</div>
+                  <div className="font-mono text-[11px] text-muted-foreground truncate">
+                    {inc.id}
+                    {inc.isSampleData ? " · Sample Data" : ""}
+                  </div>
                 </div>
                 <StatusBadge
                   label={formatLabel(inc.severity)}
@@ -665,11 +637,11 @@ export default function IncidentHistoryPage() {
               </div>
               <p className="text-xs text-muted-foreground line-clamp-2">{inc.description}</p>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground min-w-0">
                   <MapPin className="h-3 w-3 shrink-0" />
-                  <span className="truncate max-w-[160px]">{inc.location}</span>
+                  <span className="truncate max-w-[150px]">{inc.location}</span>
                   <span>·</span>
-                  <span className="tabular-nums">{formatShortDate(inc.createdAt)}</span>
+                  <span className="tabular-nums shrink-0">{formatShortDate(inc.createdAt)}</span>
                 </div>
                 <StatusBadge
                   label={formatLabel(inc.status)}
@@ -681,10 +653,10 @@ export default function IncidentHistoryPage() {
           {filtered.length === 0 && (
             <div className="p-10 text-center space-y-3">
               <p className="text-xs text-muted-foreground">
-                {hasFilters ? "No matching reports found." : "No submitted reports yet."}
+                {hasFilters ? "No matching reports found." : "No reports yet."}
               </p>
               {!hasFilters && (
-                <Button asChild size="sm">
+                <Button asChild size="sm" className="min-h-[44px]">
                   <Link to="/report">
                     <FilePlus2 className="h-3.5 w-3.5" />
                     Report Incident
@@ -694,15 +666,32 @@ export default function IncidentHistoryPage() {
             </div>
           )}
         </div>
+
+        {hasMore && (
+          <div className="p-4 border-t border-border flex justify-center">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setLoadedLimit((prev) => prev + PAGE_STEP)}
+              className="min-h-[44px] sm:min-h-[36px]"
+            >
+              Load More Reports
+            </Button>
+          </div>
+        )}
       </PageCard>
 
-      {/* Incident Detail Dialog with Status Timeline */}
+      {/* Incident Detail Dialog */}
       <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
         <DialogContent className="max-w-2xl">
           {selected && (
             <>
               <DialogHeader>
-                <DialogDescription className="font-mono">{selected.id}</DialogDescription>
+                <DialogDescription className="font-mono">
+                  {selected.id}
+                  {selected.isSampleData ? " · Sample Data" : ""}
+                </DialogDescription>
                 <DialogTitle className="text-lg">
                   {formatLabel(selected.incidentType)} — {selected.location}
                 </DialogTitle>
@@ -726,14 +715,13 @@ export default function IncidentHistoryPage() {
 
                 <div>
                   <div className="text-xs font-semibold text-muted-foreground mb-1.5">
-                    Report Description
+                    Description
                   </div>
-                  <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed whitespace-pre-wrap">
+                  <p className="p-3.5 rounded-lg bg-muted/40 border border-border leading-relaxed whitespace-pre-wrap break-words">
                     {selected.description}
                   </p>
                 </div>
 
-                {/* Status Progression Timeline */}
                 <div>
                   <div className="text-xs font-semibold text-muted-foreground mb-2">
                     Status Timeline
@@ -747,9 +735,7 @@ export default function IncidentHistoryPage() {
                           ) : (
                             <Clock className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                           )}
-                          {idx < arr.length - 1 && (
-                            <div className="w-px h-5 bg-border mt-1" />
-                          )}
+                          {idx < arr.length - 1 && <div className="w-px h-5 bg-border mt-1" />}
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-foreground">{step.label}</div>
@@ -763,7 +749,7 @@ export default function IncidentHistoryPage() {
                 {selected.immediateActions.length > 0 && (
                   <div>
                     <div className="text-xs font-semibold text-muted-foreground mb-1.5">
-                      Recommended Response Actions
+                      Suggested Actions
                     </div>
                     <ul className="divide-y divide-border rounded-lg border border-border bg-muted/30 px-3.5">
                       {selected.immediateActions.map((act, i) => (
@@ -775,11 +761,30 @@ export default function IncidentHistoryPage() {
                   </div>
                 )}
 
+                {selected.mediaAttachments.length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold text-muted-foreground mb-1.5">
+                      Photo Check Summaries
+                    </div>
+                    <div className="divide-y divide-border rounded-lg border border-border bg-muted/30">
+                      {selected.mediaAttachments.map((media, i) => (
+                        <div key={i} className="p-3 text-xs space-y-1">
+                          <div className="flex items-center gap-1.5 font-medium text-foreground">
+                            <FileImage className="h-3.5 w-3.5 text-primary shrink-0" />
+                            <span className="truncate">{media.filename}</span>
+                          </div>
+                          <p className="text-muted-foreground leading-relaxed">{media.summary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {privateReporter && (
                   <div className="p-3.5 rounded-lg bg-beige/45 border border-border space-y-1 text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-foreground">
                       <Lock className="h-3.5 w-3.5 text-primary" />
-                      Protected Reporter Details
+                      Private Contact Details
                     </div>
                     <p>
                       <strong>Name:</strong> {String(privateReporter.reporterName || "")} ·{" "}
@@ -801,29 +806,31 @@ export default function IncidentHistoryPage() {
                 {selected.resolutionFeedback && (
                   <div className="p-3.5 rounded-lg bg-success/10 border border-success/25 text-xs">
                     <div className="font-semibold text-[#3A5D46] dark:text-[#B4D8BF] mb-1">
-                      Resolution Record
+                      Resolution Notes
                     </div>
                     <p>
-                      Resolved by <strong>{selected.resolvedBy || "Safety Team"}</strong>{" "}
+                      Resolved by <strong>{selected.resolvedBy || "Safety Administrator"}</strong>{" "}
                       {selected.resolvedAt ? `on ${formatDateTime(selected.resolvedAt)}` : ""}
                     </p>
                     <p className="mt-1">{selected.resolutionFeedback}</p>
                   </div>
                 )}
 
-                {/* Technical triage metadata tucked cleanly inside detail view */}
-                <div className="pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                  <span>
-                    Classification:{" "}
-                    {selected.source === "gemini" ? "Gemini AI" : "Heuristic fallback"}
-                  </span>
-                  <span>Confidence: {Math.round(selected.confidenceScore)}%</span>
-                </div>
+                {isAdmin && (
+                  <div className="pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                    <span>
+                      Source: {selected.source === "gemini" ? "Automated AI review" : "Basic safety check"}
+                    </span>
+                    {selected.source === "gemini" && selected.confidenceScore !== null && (
+                      <span>Confidence: {selected.confidenceScore}%</span>
+                    )}
+                  </div>
+                )}
 
                 {isAdmin && selected.status !== "resolved" && selected.status !== "spam" && (
                   <div className="pt-4 border-t border-border space-y-3">
                     <Label htmlFor="resolution-feedback" className="text-xs font-semibold text-foreground">
-                      Administrative Resolution Notes
+                      Administrator Resolution Notes
                     </Label>
                     <Textarea
                       id="resolution-feedback"
@@ -838,8 +845,9 @@ export default function IncidentHistoryPage() {
                         type="button"
                         variant="destructive"
                         size="sm"
-                        disabled={spamMutation.isPending}
-                        onClick={() => spamMutation.mutate(selected.id)}
+                        disabled={spamMutation.isPending || resolveMutation.isPending}
+                        onClick={() => setConfirmAction({ type: "spam", incident: selected })}
+                        className="min-h-[44px] sm:min-h-[36px]"
                       >
                         <ShieldAlert className="h-4 w-4" />
                         Mark as Spam
@@ -847,18 +855,12 @@ export default function IncidentHistoryPage() {
                       <Button
                         type="button"
                         size="sm"
-                        disabled={resolveMutation.isPending}
-                        onClick={() =>
-                          resolveMutation.mutate({
-                            id: selected.id,
-                            feedback:
-                              resolutionFeedback.trim() ||
-                              "Incident resolved after administrative verification.",
-                          })
-                        }
+                        disabled={resolveMutation.isPending || spamMutation.isPending}
+                        onClick={() => setConfirmAction({ type: "resolve", incident: selected })}
+                        className="min-h-[44px] sm:min-h-[36px]"
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        {resolveMutation.isPending ? "Saving..." : "Resolve Incident"}
+                        Resolve Report
                       </Button>
                     </div>
                   </div>
@@ -869,96 +871,45 @@ export default function IncidentHistoryPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Cross-Device Tracking Recovery Dialog */}
-      <Dialog open={trackOpen} onOpenChange={(open) => !open && setTrackOpen(false)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <div className="h-10 w-10 rounded-xl bg-beige border border-border flex items-center justify-center text-primary mb-2">
-              <KeyRound className="h-5 w-5" />
-            </div>
-            <DialogTitle className="text-xl">Track a Report</DialogTitle>
-            <DialogDescription>
-              Enter both your public incident reference number and your private tracking code. Personal reporter details are never returned here.
-            </DialogDescription>
-          </DialogHeader>
+      <ConfirmDialog
+        open={confirmEndSessionOpen}
+        onOpenChange={setConfirmEndSessionOpen}
+        title="End guest session?"
+        description="This clears your current browser session on this device. You will no longer see reports submitted from this session here (administrators can still see them). Use this on shared computers."
+        confirmLabel="End Guest Session"
+        destructive
+        busy={endingSession}
+        onConfirm={() => void handleConfirmEndGuestSession()}
+      />
 
-          <form onSubmit={(e) => void handleTrackLookup(e)} className="p-6 pt-2 space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="track-ref" className="text-xs font-medium text-foreground">
-                Incident Reference Number
-              </Label>
-              <Input
-                id="track-ref"
-                required
-                value={trackRef}
-                onChange={(e) => setTrackRef(e.target.value)}
-                placeholder="e.g., INC-1735000000000-ABCD"
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="track-code" className="text-xs font-medium text-foreground">
-                Private Tracking Code
-              </Label>
-              <Input
-                id="track-code"
-                required
-                value={trackCode}
-                onChange={(e) => setTrackCode(e.target.value)}
-                placeholder="TRK-XXXX-XXXX-XXXX-XXXX"
-                className="font-mono text-xs"
-              />
-            </div>
-
-            {trackError && (
-              <div
-                role="alert"
-                className="p-3.5 rounded-lg border border-warning/35 bg-warning/10 text-xs text-foreground leading-relaxed flex items-start gap-2"
-              >
-                <AlertCircle className="h-4 w-4 text-[#8C5B12] dark:text-[#F2C882] shrink-0 mt-0.5" />
-                <span>{trackError}</span>
-              </div>
-            )}
-
-            {trackedResult && (
-              <div className="p-4 rounded-xl border border-border bg-muted/40 space-y-2 text-xs">
-                <div className="font-mono font-semibold text-foreground">
-                  {trackedResult.incidentId}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <StatusBadge
-                    label={formatLabel(trackedResult.severity)}
-                    className={severityBadgeClass(trackedResult.severity)}
-                  />
-                  <StatusBadge
-                    label={formatLabel(trackedResult.status)}
-                    className={statusBadgeClass(trackedResult.status)}
-                  />
-                </div>
-                <div className="text-muted-foreground">
-                  {formatLabel(trackedResult.incidentType)} · {trackedResult.location}
-                </div>
-                <div className="text-muted-foreground tabular-nums">
-                  Submitted: {formatDateTime(trackedResult.createdAt)}
-                </div>
-              </div>
-            )}
-
-            <Button type="submit" disabled={trackLoading} className="w-full">
-              {trackLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Search className="h-4 w-4" />
-              )}
-              {trackLoading ? "Verifying..." : "Verify & Track Status"}
-            </Button>
-
-            <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
-              Verified strictly on a trusted backend using salted SHA-256 hashes — reference numbers alone cannot read a report.
-            </p>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        onOpenChange={(open) => !open && setConfirmAction(null)}
+        title={
+          confirmAction?.type === "spam" ? "Mark this report as spam?" : "Resolve this report?"
+        }
+        description={
+          confirmAction?.type === "spam"
+            ? `Report ${confirmAction.incident.id} will be moved out of active counts and its review queue item closed.`
+            : `Report ${confirmAction?.incident.id} will be marked resolved and its review queue item completed.`
+        }
+        confirmLabel={confirmAction?.type === "spam" ? "Yes, Mark as Spam" : "Yes, Resolve"}
+        destructive={confirmAction?.type === "spam"}
+        busy={resolveMutation.isPending || spamMutation.isPending}
+        onConfirm={() => {
+          if (!confirmAction) return;
+          if (confirmAction.type === "spam") {
+            spamMutation.mutate(confirmAction.incident.id);
+          } else {
+            resolveMutation.mutate({
+              id: confirmAction.incident.id,
+              feedback:
+                resolutionFeedback.trim() ||
+                "Incident resolved after administrative verification.",
+            });
+          }
+        }}
+      />
     </div>
   );
 }

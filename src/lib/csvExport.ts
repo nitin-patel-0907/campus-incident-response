@@ -16,8 +16,18 @@ export type IncidentCsvRow = Pick<
   "id" | "incidentType" | "severity" | "location" | "status" | "createdAt" | "source" | "description"
 >;
 
+const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+function neutralizeFormulaCell(str: string): string {
+  if (FORMULA_PREFIX_RE.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 function escapeCsvCell(value: unknown): string {
-  const str = value == null ? "" : String(value);
+  const raw = value == null ? "" : String(value);
+  const str = neutralizeFormulaCell(raw);
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -25,8 +35,8 @@ function escapeCsvCell(value: unknown): string {
 }
 
 function formatSourceLabel(source?: IncidentCsvRow["source"]): string {
-  if (source === "gemini") return "Gemini AI";
-  if (source === "heuristic_fallback") return "Heuristic Fallback";
+  if (source === "gemini") return "Automated Review";
+  if (source === "heuristic_fallback") return "Basic Safety Check";
   return "";
 }
 

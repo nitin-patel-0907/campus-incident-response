@@ -8,21 +8,24 @@ import {
   Clock,
   Download,
   Eye,
+  ImageIcon,
   Lock,
+  MapPin,
   RotateCcw,
   ShieldAlert,
-  MapPin,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
   FirestoreIncidentRecord,
   fetchIncidentReporterPrivate,
+  fetchIncidentTotalCount,
   markIncidentSpamInFirestore,
   reopenIncidentInFirestore,
   resolveIncidentInFirestore,
-  subscribeToAllIncidents,
+  subscribeToIncidents,
 } from "@/lib/firestoreStore";
 import { buildIncidentsCsv } from "@/lib/csvExport";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   DashboardSkeleton,
   ErrorState,
@@ -48,15 +51,26 @@ import {
   formatDateTime,
   formatLabel,
   formatShortDate,
+  formatUserFriendlyError,
   severityBadgeClass,
   statusBadgeClass,
 } from "@/lib/utils";
+
+const PAGE_STEP = 25;
+
+type PendingConfirmAction = {
+  type: "resolve" | "reopen" | "spam";
+  incident: FirestoreIncidentRecord;
+};
 
 export default function AdminPanelPage() {
   const { user, authReady, isAdmin } = useAuth();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState("all");
+  const [loadedLimit, setLoadedLimit] = useState(PAGE_STEP);
   const [data, setData] = useState<FirestoreIncidentRecord[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [totalStoredCount, setTotalStoredCount] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -66,6 +80,7 @@ export default function AdminPanelPage() {
   const [revealedReporter, setRevealedReporter] = useState<Record<string, unknown> | null>(null);
   const [reporterChecked, setReporterChecked] = useState(false);
   const [revealingReporter, setRevealingReporter] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingConfirmAction | null>(null);
 
   useEffect(() => {
     if (!authReady || !isAdmin || !user?.uid) {
@@ -75,21 +90,29 @@ export default function AdminPanelPage() {
     setIsLoading(true);
     setError(null);
 
-    const unsubscribe = subscribeToAllIncidents(
+    void fetchIncidentTotalCount({ uid: user.uid, isAdmin: true }).then((count) => {
+      setTotalStoredCount(count);
+    });
+
+    const unsubscribe = subscribeToIncidents({
+      uid: user.uid,
+      isAdmin: true,
       statusFilter,
-      (rows) => {
+      limitCount: loadedLimit,
+      onData: (rows, more) => {
         setData(rows);
+        setHasMore(more);
         setIsLoading(false);
         setError(null);
       },
-      (err) => {
+      onError: (err) => {
         setError(err);
         setIsLoading(false);
-      }
-    );
+      },
+    });
 
     return () => unsubscribe();
-  }, [authReady, isAdmin, user?.uid, statusFilter, retryCount]);
+  }, [authReady, isAdmin, user?.uid, statusFilter, loadedLimit, retryCount]);
 
   const selectedIncident = selectedIncidentId
     ? data.find((inc) => inc.id === selectedIncidentId) ?? selectedFallback
@@ -118,7 +141,7 @@ export default function AdminPanelPage() {
       setRevealedReporter(pii);
       setReporterChecked(true);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to load reporter details.");
+      toast.error(formatUserFriendlyError(err, "Failed to load reporter details."));
     } finally {
       setRevealingReporter(false);
     }
@@ -126,7 +149,7 @@ export default function AdminPanelPage() {
 
   const handleExportCsv = () => {
     const csv = buildIncidentsCsv(data);
-    const blob = new Blob([csv], { type: "text/csv" });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const dateStamp = new Date().toISOString().slice(0, 10);
     const anchor = document.createElement("a");
@@ -158,10 +181,11 @@ export default function AdminPanelPage() {
       setSelectedFallback((prev) =>
         prev && prev.id === incidentId ? { ...prev, status: "resolved" } : prev
       );
+      setPendingAction(null);
       invalidateOtherQueries();
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to resolve incident.");
+      toast.error(formatUserFriendlyError(err, "Failed to resolve incident."));
     },
   });
 
@@ -176,10 +200,11 @@ export default function AdminPanelPage() {
       setSelectedFallback((prev) =>
         prev && prev.id === incidentId ? { ...prev, status: "unresolved" } : prev
       );
+      setPendingAction(null);
       invalidateOtherQueries();
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to reopen incident.");
+      toast.error(formatUserFriendlyError(err, "Failed to reopen incident."));
     },
   });
 
@@ -195,12 +220,24 @@ export default function AdminPanelPage() {
       setSelectedFallback((prev) =>
         prev && prev.id === incidentId ? { ...prev, status: "spam" } : prev
       );
+      setPendingAction(null);
       invalidateOtherQueries();
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to mark as spam.");
+      toast.error(formatUserFriendlyError(err, "Failed to mark as spam."));
     },
   });
+
+  const handleConfirmPendingAction = () => {
+    if (!pendingAction) return;
+    if (pendingAction.type === "resolve") {
+      resolveMutation.mutate(pendingAction.incident.id);
+    } else if (pendingAction.type === "reopen") {
+      reopenMutation.mutate(pendingAction.incident.id);
+    } else {
+      spamMutation.mutate(pendingAction.incident.id);
+    }
+  };
 
   if (!authReady) {
     return <DashboardSkeleton cards={3} />;
@@ -210,21 +247,21 @@ export default function AdminPanelPage() {
     return <Navigate to="/" replace />;
   }
 
-  if (isLoading) {
+  if (isLoading && data.length === 0) {
     return <DashboardSkeleton cards={3} />;
   }
 
   if (error) {
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Unable to load admin complaints list."}
+        message={formatUserFriendlyError(error, "Unable to load admin complaints list.")}
         onRetry={() => setRetryCount((n) => n + 1)}
       />
     );
   }
 
   const totalCount = data.length;
-  const unresolvedCount = data.filter((inc) => inc.status === "unresolved").length;
+  const unresolvedCount = data.filter((inc) => inc.status === "unresolved" || inc.status === "in_progress").length;
   const resolvedCount = data.filter((inc) => inc.status === "resolved").length;
 
   const isAnyMutating =
@@ -232,9 +269,12 @@ export default function AdminPanelPage() {
 
   const statCards = [
     {
-      label: "Total Records",
+      label: "Loaded Records",
       value: totalCount,
-      change: "Matching current filter",
+      change:
+        totalStoredCount !== null && totalStoredCount > totalCount
+          ? `${totalStoredCount} total stored`
+          : "Matching current filter",
       icon: Activity,
       accent: "text-foreground bg-beige border-border",
     },
@@ -258,29 +298,31 @@ export default function AdminPanelPage() {
 
   const renderActionButtons = (inc: FirestoreIncidentRecord, stopPropagation = false) => (
     <>
-      {inc.status === "unresolved" && (
+      {(inc.status === "unresolved" || inc.status === "in_progress") && (
         <Button
           type="button"
           size="sm"
+          className="min-h-[44px] sm:min-h-[36px]"
           disabled={isAnyMutating}
           onClick={(e) => {
             if (stopPropagation) e.stopPropagation();
-            resolveMutation.mutate(inc.id);
+            setPendingAction({ type: "resolve", incident: inc });
           }}
         >
           <CheckCircle2 className="h-3.5 w-3.5" />
           Mark Resolved
         </Button>
       )}
-      {inc.status === "resolved" && (
+      {(inc.status === "resolved" || inc.status === "spam") && (
         <Button
           type="button"
           variant="outline"
           size="sm"
+          className="min-h-[44px] sm:min-h-[36px]"
           disabled={isAnyMutating}
           onClick={(e) => {
             if (stopPropagation) e.stopPropagation();
-            reopenMutation.mutate(inc.id);
+            setPendingAction({ type: "reopen", incident: inc });
           }}
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -292,10 +334,11 @@ export default function AdminPanelPage() {
           type="button"
           variant="destructive"
           size="sm"
+          className="min-h-[44px] sm:min-h-[36px]"
           disabled={isAnyMutating}
           onClick={(e) => {
             if (stopPropagation) e.stopPropagation();
-            spamMutation.mutate(inc.id);
+            setPendingAction({ type: "spam", incident: inc });
           }}
         >
           <ShieldAlert className="h-3.5 w-3.5" />
@@ -305,6 +348,31 @@ export default function AdminPanelPage() {
     </>
   );
 
+  const confirmDialogConfig = pendingAction
+    ? pendingAction.type === "resolve"
+      ? {
+          title: "Mark incident as resolved?",
+          description: `This will mark ${pendingAction.incident.id} (${formatLabel(
+            pendingAction.incident.incidentType
+          )} at ${pendingAction.incident.location}) as resolved and complete any linked review queue item.`,
+          confirmLabel: "Mark Resolved",
+          destructive: false,
+        }
+      : pendingAction.type === "reopen"
+      ? {
+          title: "Reopen this incident?",
+          description: `This will return ${pendingAction.incident.id} to unresolved status so it can be reviewed again.`,
+          confirmLabel: "Reopen Incident",
+          destructive: false,
+        }
+      : {
+          title: "Flag incident as spam?",
+          description: `This will mark ${pendingAction.incident.id} as spam and exclude it from active counts. You can reopen it later if needed.`,
+          confirmLabel: "Mark as Spam",
+          destructive: true,
+        }
+    : null;
+
   return (
     <div className="space-y-6">
       <div className="space-y-1">
@@ -312,7 +380,7 @@ export default function AdminPanelPage() {
           Admin Console
         </h2>
         <p className="text-sm text-muted-foreground">
-          Real-time incident management console to inspect, export, resolve, reopen, or moderate reports.
+          Live incident management console to inspect, export, resolve, reopen, or moderate reports.
         </p>
       </div>
 
@@ -342,13 +410,19 @@ export default function AdminPanelPage() {
 
       <PageCard className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <span className="text-xs text-muted-foreground">
-          Showing <span className="font-semibold text-foreground tabular-nums">{data.length}</span>{" "}
+          Showing <span className="font-semibold text-foreground tabular-nums">{data.length}</span>
+          {totalStoredCount !== null && totalStoredCount > data.length && (
+            <>
+              {" "}
+              of <span className="font-semibold text-foreground tabular-nums">{totalStoredCount}</span>
+            </>
+          )}{" "}
           incident{data.length === 1 ? "" : "s"}
         </span>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
           <div className="w-full sm:w-52">
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger aria-label="Filter incidents by status">
+              <SelectTrigger className="min-h-[44px] sm:min-h-[36px]" aria-label="Filter incidents by status">
                 <SelectValue placeholder="All" />
               </SelectTrigger>
               <SelectContent>
@@ -363,6 +437,7 @@ export default function AdminPanelPage() {
             type="button"
             variant="outline"
             size="sm"
+            className="min-h-[44px] sm:min-h-[36px]"
             disabled={data.length === 0}
             onClick={handleExportCsv}
           >
@@ -394,8 +469,16 @@ export default function AdminPanelPage() {
                   className="hover:bg-muted/35 transition-colors cursor-pointer"
                 >
                   <td className="py-3.5 px-4 max-w-xs">
-                    <div className="font-semibold text-foreground">
-                      {formatLabel(inc.incidentType)}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-foreground">
+                        {formatLabel(inc.incidentType)}
+                      </span>
+                      {inc.isSampleData && (
+                        <StatusBadge
+                          label="Sample Data"
+                          className="bg-beige text-beige-foreground border-border"
+                        />
+                      )}
                     </div>
                     <div className="text-xs font-mono text-muted-foreground truncate mt-0.5">
                       {inc.id}
@@ -458,18 +541,24 @@ export default function AdminPanelPage() {
               className="p-4 space-y-3 hover:bg-muted/35 transition-colors cursor-pointer"
             >
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="font-semibold text-sm text-foreground">
-                    {formatLabel(inc.incidentType)}
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-sm text-foreground">
+                      {formatLabel(inc.incidentType)}
+                    </span>
+                    {inc.isSampleData && (
+                      <StatusBadge
+                        label="Sample Data"
+                        className="bg-beige text-beige-foreground border-border"
+                      />
+                    )}
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground">{inc.id}</div>
+                  <div className="font-mono text-[11px] text-muted-foreground truncate">{inc.id}</div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <StatusBadge
-                    label={formatLabel(inc.severity)}
-                    className={severityBadgeClass(inc.severity)}
-                  />
-                </div>
+                <StatusBadge
+                  label={formatLabel(inc.severity)}
+                  className={severityBadgeClass(inc.severity)}
+                />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1">
@@ -486,6 +575,7 @@ export default function AdminPanelPage() {
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="min-h-[44px]"
                   onClick={(e) => {
                     e.stopPropagation();
                     openDetail(inc);
@@ -504,6 +594,19 @@ export default function AdminPanelPage() {
             </div>
           )}
         </div>
+
+        {hasMore && (
+          <div className="p-4 border-t border-border flex justify-center bg-muted/20">
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-[44px] sm:min-h-[36px]"
+              onClick={() => setLoadedLimit((prev) => prev + PAGE_STEP)}
+            >
+              Load More Incidents
+            </Button>
+          </div>
+        )}
       </PageCard>
 
       <Dialog open={Boolean(selectedIncident)} onOpenChange={(open) => !open && closeDetail()}>
@@ -531,21 +634,48 @@ export default function AdminPanelPage() {
                     label={selectedIncident.anonymous ? "Anonymous" : "Identified"}
                     className="bg-muted text-foreground border-border"
                   />
+                  {selectedIncident.isSampleData && (
+                    <StatusBadge
+                      label="Sample Data"
+                      className="bg-beige text-beige-foreground border-border"
+                    />
+                  )}
                   <StatusBadge
-                    label={selectedIncident.source === "gemini" ? "Gemini AI" : "Heuristic Fallback"}
+                    label={
+                      selectedIncident.source === "gemini"
+                        ? "Automated AI Review"
+                        : "Basic Safety Check"
+                    }
                     className={
                       selectedIncident.source === "gemini"
                         ? "bg-primary/12 text-primary border-primary/28"
                         : "bg-beige text-beige-foreground border-border"
                     }
                   />
-                  {typeof selectedIncident.confidenceScore === "number" && (
-                    <StatusBadge
-                      label={`Confidence: ${Math.round(selectedIncident.confidenceScore)}%`}
-                      className="bg-muted text-foreground border-border tabular-nums"
-                    />
-                  )}
+                  {selectedIncident.source === "gemini" &&
+                    typeof selectedIncident.confidenceScore === "number" && (
+                      <StatusBadge
+                        label={`Confidence: ${Math.round(selectedIncident.confidenceScore)}%`}
+                        className="bg-muted text-foreground border-border tabular-nums"
+                      />
+                    )}
                 </div>
+
+                {selectedIncident.userSelectedSeverity &&
+                  selectedIncident.aiSuggestedSeverity &&
+                  selectedIncident.userSelectedSeverity !== selectedIncident.aiSuggestedSeverity && (
+                    <div className="p-3 rounded-lg border border-warning/35 bg-warning/10 text-xs text-foreground leading-relaxed">
+                      <strong>Severity Note:</strong> Reporter selected{" "}
+                      <span className="font-semibold">
+                        {formatLabel(selectedIncident.userSelectedSeverity)}
+                      </span>
+                      , while the automated check suggested{" "}
+                      <span className="font-semibold">
+                        {formatLabel(selectedIncident.aiSuggestedSeverity)}
+                      </span>
+                      . Saved at the higher urgency level ({formatLabel(selectedIncident.severity)}).
+                    </div>
+                  )}
 
                 <div>
                   <div className="text-xs font-semibold text-muted-foreground mb-1.5">
@@ -567,10 +697,53 @@ export default function AdminPanelPage() {
                   </div>
                 )}
 
+                {selectedIncident.mediaAttachments.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Attached Image Summaries
+                    </div>
+                    <div className="space-y-2">
+                      {selectedIncident.mediaAttachments.map((media, idx) => (
+                        <div
+                          key={`${media.filename}-${idx}`}
+                          className="p-3 rounded-lg bg-muted/35 border border-border text-xs space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground break-all">
+                              {media.filename}
+                            </span>
+                            <StatusBadge
+                              label={
+                                media.analyzed
+                                  ? "Reviewed Automatically"
+                                  : "Not analyzed — needs manual check"
+                              }
+                              className={
+                                media.analyzed
+                                  ? "bg-muted text-foreground border-border"
+                                  : "bg-[#B87A1E]/12 text-[#8C5B12] dark:text-[#F2C882] border-[#B87A1E]/28"
+                              }
+                            />
+                          </div>
+                          {media.summary && (
+                            <p className="text-muted-foreground leading-relaxed">{media.summary}</p>
+                          )}
+                          {media.objectsDetected.length > 0 && (
+                            <p className="text-muted-foreground">
+                              <strong>Detected:</strong> {media.objectsDetected.join(", ")}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {selectedIncident.immediateActions.length > 0 && (
                   <div>
                     <div className="text-xs font-semibold text-muted-foreground mb-1.5">
-                      Immediate Actions
+                      Suggested Actions
                     </div>
                     <ul className="divide-y divide-border rounded-lg bg-muted/35 border border-border px-3.5 text-xs">
                       {selectedIncident.immediateActions.map((action, idx) => (
@@ -589,6 +762,7 @@ export default function AdminPanelPage() {
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="min-h-[44px] sm:min-h-[36px]"
                         disabled={revealingReporter}
                         onClick={() => void handleRevealReporter(selectedIncident.id)}
                       >
@@ -632,6 +806,17 @@ export default function AdminPanelPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        onOpenChange={(open) => !open && setPendingAction(null)}
+        title={confirmDialogConfig?.title || "Confirm action"}
+        description={confirmDialogConfig?.description || ""}
+        confirmLabel={confirmDialogConfig?.confirmLabel || "Confirm"}
+        destructive={confirmDialogConfig?.destructive}
+        busy={isAnyMutating}
+        onConfirm={handleConfirmPendingAction}
+      />
     </div>
   );
 }

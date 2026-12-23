@@ -159,6 +159,22 @@
           "enum": ["gemini", "heuristic_fallback"],
           "description": "Indicates whether classification used live Gemini AI or rule-based fallback heuristics."
         },
+        "userSelectedSeverity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "aiSuggestedSeverity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "mediaAttachments": {
+          "type": "array",
+          "description": "Max 5 non-PII image analysis metadata objects."
+        },
+        "isSampleData": {
+          "type": "boolean",
+          "description": "Admin-only flag marking explicitly loaded sample records."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -177,11 +193,7 @@
         "location",
         "description",
         "status",
-        "executionMode",
         "anonymous",
-        "confidenceScore",
-        "overallScore",
-        "effectivenessRating",
         "humanReviewRequired",
         "resolutionReason",
         "createdAt",
@@ -277,7 +289,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "in_review", "completed", "escalated"]
+          "enum": ["pending", "in_review", "awaiting_info", "completed", "escalated"]
         },
         "priority": {
           "type": "string",

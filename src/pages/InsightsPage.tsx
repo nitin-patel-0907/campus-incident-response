@@ -1,27 +1,17 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
-import { Play, ShieldCheck, CheckCircle2, Lightbulb, Gauge } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Navigate } from "react-router-dom";
+import { CheckCircle2, ShieldCheck } from "lucide-react";
 import {
-  ResponsiveContainer,
-  RadarChart,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
-  Radar,
-  Tooltip,
-  BarChart,
   Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
 } from "recharts";
 import { useAuth } from "@/components/FirebaseProvider";
-import { analyzeIncidentHeuristic } from "@/lib/incidentEngine";
-import {
-  fetchInsightsFromFirestore,
-  submitIncidentToFirestore,
-} from "@/lib/firestoreStore";
+import { fetchInsightsFromFirestore } from "@/lib/firestoreStore";
 import {
   ChartTooltip,
   DashboardSkeleton,
@@ -29,14 +19,6 @@ import {
   PageCard,
   StatusBadge,
 } from "@/components/DashboardPrimitives";
-import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Accordion,
@@ -44,105 +26,36 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { CHART_PALETTE } from "@/lib/utils";
-
-const SIMULATION_SCENARIOS: Record<
-  string,
-  { name: string; report: string; severity: string; location: string }
-> = {
-  theft: {
-    name: "Personal Property Theft",
-    report:
-      "Simulated report: A student reported an unattended laptop bag stolen from the 3rd floor quiet study area in the Main Library.",
-    severity: "medium",
-    location: "Main Campus Library",
-  },
-  harassment: {
-    name: "Interpersonal Harassment Report",
-    report:
-      "Simulated report: Repeated aggressive verbal harassment reported near Residence Hall A north entry.",
-    severity: "high",
-    location: "Residence Hall A",
-  },
-  medical: {
-    name: "Medical Emergency",
-    report:
-      "Simulated report: An individual slipped on a wet staircase in the Science Building and requires immediate first responder assistance.",
-    severity: "high",
-    location: "Science & Engineering Complex",
-  },
-  vandalism: {
-    name: "Facility Vandalism",
-    report:
-      "Simulated report: Graffiti and damaged door handles reported on the exterior of the Arts & Humanities pavilion.",
-    severity: "medium",
-    location: "Arts & Humanities Pavilion",
-  },
-  safety: {
-    name: "Environmental Safety Hazard",
-    report:
-      "Simulated report: Minor liquid spill and chemical odor noticed near the second-floor chemistry prep lab.",
-    severity: "medium",
-    location: "Science & Engineering Complex",
-  },
-};
+import {
+  CHART_PALETTE,
+  formatDurationMinutes,
+  formatLabel,
+  formatUserFriendlyError,
+} from "@/lib/utils";
 
 export default function InsightsPage() {
-  const { user, isAdmin } = useAuth();
-  const queryClient = useQueryClient();
-  const [selectedScenario, setSelectedScenario] = useState("theft");
+  const { user, authReady, isAdmin } = useAuth();
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["insights-data", user?.uid, isAdmin],
-    enabled: Boolean(user?.uid),
+    enabled: Boolean(authReady && isAdmin && user?.uid),
     queryFn: () => fetchInsightsFromFirestore({ uid: user!.uid, isAdmin }),
   });
 
-  const runSimulationMutation = useMutation({
-    mutationFn: async (scenarioKey: string) => {
-      if (!user?.uid) throw new Error("Please sign in first.");
-      const scenario = SIMULATION_SCENARIOS[scenarioKey] || SIMULATION_SCENARIOS.theft;
-      const analyzed = analyzeIncidentHeuristic({
-        report: scenario.report,
-        executionMode: "simulate",
-        incidentType: scenarioKey,
-        severity: scenario.severity,
-        location: scenario.location,
-        anonymous: false,
-        reporterName: "Simulation Runner",
-        reporterRole: "staff",
-      });
-      await submitIncidentToFirestore({
-        uid: user.uid,
-        analyzed,
-        reporterName: "Simulation Runner",
-        reporterRole: "staff",
-      });
-      return analyzed.incidentId;
-    },
-    onSuccess: (incidentId) => {
-      toast.success(`Simulation '${selectedScenario}' saved as ${incidentId}.`);
-      queryClient.invalidateQueries({ queryKey: ["insights-data"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
-      queryClient.invalidateQueries({ queryKey: ["incident-history"] });
-      queryClient.invalidateQueries({ queryKey: ["review-queue"] });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Simulation failed.");
-    },
-  });
-
+  if (!authReady) return <DashboardSkeleton cards={4} />;
+  if (!isAdmin) return <Navigate to="/" replace />;
   if (isLoading) return <DashboardSkeleton cards={4} />;
   if (error || !data) {
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Could not load analytics."}
+        message={formatUserFriendlyError(error, "Could not load analytics.")}
         onRetry={() => refetch()}
       />
     );
   }
 
-  const { overview, trends, policies, insights } = data;
+  const { counts, metrics, trends, safeguards } = data;
+
   const dayOfWeekData = Object.entries(trends.day_of_week).map(([day, count]) => ({
     day,
     incidents: Number(count),
@@ -151,175 +64,229 @@ export default function InsightsPage() {
   const hotspotData = Object.entries(trends.location_hotspots)
     .map(([location, count]) => ({ location, count: Number(count) }))
     .sort((a, b) => b.count - a.count)
-    .slice(0, 6);
+    .slice(0, 8);
+
+  const categoryData = Object.entries(trends.types)
+    .map(([type, count]) => ({ type: formatLabel(type), count: Number(count) }))
+    .sort((a, b) => b.count - a.count);
+
+  const resolutionRateLabel =
+    metrics.resolution_rate_pct !== null ? `${metrics.resolution_rate_pct}%` : "Not enough data";
+  const humanReviewRateLabel =
+    metrics.human_review_rate_pct !== null ? `${metrics.human_review_rate_pct}%` : "Not enough data";
+  const anonymousRateLabel =
+    metrics.anonymous_reporting_rate_pct !== null
+      ? `${metrics.anonymous_reporting_rate_pct}%`
+      : "Not enough data";
+  const avgResolutionLabel = formatDurationMinutes(metrics.avg_resolution_time_minutes);
+  const avgGeminiConfidenceLabel =
+    metrics.avg_gemini_confidence_pct !== null
+      ? `${metrics.avg_gemini_confidence_pct}%`
+      : "Not enough data";
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            Insights & Analytics
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Evaluation metrics, incident patterns, and scenario testing derived from stored records.
-          </p>
-        </div>
-
-        <PageCard className="p-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-          <div className="w-full sm:w-56">
-            <Select value={selectedScenario} onValueChange={setSelectedScenario}>
-              <SelectTrigger className="h-9" aria-label="Choose simulation scenario">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Object.entries(SIMULATION_SCENARIOS).map(([key, val]) => (
-                  <SelectItem key={key} value={key}>
-                    {val.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            disabled={runSimulationMutation.isPending}
-            onClick={() => runSimulationMutation.mutate(selectedScenario)}
-          >
-            <Play className="h-3.5 w-3.5" />
-            {runSimulationMutation.isPending ? "Running..." : "Run Simulation"}
-          </Button>
-        </PageCard>
+      <div className="space-y-1">
+        <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
+          Insights &amp; Analytics
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Factual counts and patterns calculated strictly from stored campus records.{" "}
+          <span className="text-foreground/80">({trends.period})</span>
+        </p>
       </div>
 
-      {/* KPI Row */}
+      {/* Honest KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Classification Accuracy</div>
+          <div className="text-xs font-medium text-muted-foreground">Total Stored Records</div>
           <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
-            {insights.accuracy.overall_accuracy}%
+            {counts.total_stored}
           </div>
           <div className="text-xs text-muted-foreground mt-1 tabular-nums">
-            Severity match: {insights.accuracy.severity_prediction_accuracy}%
+            {counts.unresolved} unresolved · {counts.resolved} resolved · {counts.spam_moderated} spam
           </div>
         </PageCard>
+
         <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Automated Triage Rate</div>
-          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
-            {insights.resolution.autonomous_resolution_rate}%
+          <div className="text-xs font-medium text-muted-foreground">Resolution Rate</div>
+          <div
+            className={
+              metrics.resolution_rate_pct !== null
+                ? "text-[28px] font-bold tabular-nums text-foreground mt-1"
+                : "text-lg font-bold text-muted-foreground mt-2"
+            }
+          >
+            {resolutionRateLabel}
           </div>
           <div className="text-xs text-muted-foreground mt-1 tabular-nums">
-            Human review rate: {insights.resolution.human_intervention_rate}%
+            {counts.resolved} of {counts.analyzed_sample} non-spam reports closed
           </div>
         </PageCard>
+
         <PageCard className="p-5">
           <div className="text-xs font-medium text-muted-foreground">Avg Resolution Time</div>
-          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
-            {insights.resolution.avg_resolution_time_minutes} min
+          <div
+            className={
+              metrics.avg_resolution_time_minutes !== null
+                ? "text-[28px] font-bold tabular-nums text-foreground mt-1"
+                : "text-lg font-bold text-muted-foreground mt-2"
+            }
+          >
+            {avgResolutionLabel}
           </div>
           <div className="text-xs text-muted-foreground mt-1 tabular-nums">
-            First response: {insights.resolution.first_response_latency_seconds}s
+            {metrics.resolved_with_timestamps_count > 0
+              ? `From ${metrics.resolved_with_timestamps_count} resolved timestamp${
+                  metrics.resolved_with_timestamps_count === 1 ? "" : "s"
+                }`
+              : "No resolved timestamps yet"}
           </div>
         </PageCard>
+
         <PageCard className="p-5">
-          <div className="text-xs font-medium text-muted-foreground">Low-Quality Submissions</div>
-          <div className="text-[28px] font-bold tabular-nums text-foreground mt-1">
-            {insights.spam_defense.total_spam_blocked}
+          <div className="text-xs font-medium text-muted-foreground">Routed to Human Review</div>
+          <div
+            className={
+              metrics.human_review_rate_pct !== null
+                ? "text-[28px] font-bold tabular-nums text-foreground mt-1"
+                : "text-lg font-bold text-muted-foreground mt-2"
+            }
+          >
+            {humanReviewRateLabel}
           </div>
           <div className="text-xs text-muted-foreground mt-1 tabular-nums">
-            Flagged as unclear: {insights.spam_defense.gibberish_detected}
+            {counts.human_review_routed} report{counts.human_review_routed === 1 ? "" : "s"} flagged for review
           </div>
         </PageCard>
       </div>
 
-      <Tabs defaultValue="charts" className="space-y-4">
+      <Tabs defaultValue="patterns" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="charts">Performance & Patterns</TabsTrigger>
-          <TabsTrigger value="policies">Location Hotspots & Policies</TabsTrigger>
+          <TabsTrigger value="patterns">Patterns &amp; Sources</TabsTrigger>
+          <TabsTrigger value="locations">Locations &amp; Safeguards</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="charts" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <PageCard className="p-5">
-            <div className="flex items-start justify-between mb-4">
-              <div>
-                <h3 className="text-base font-semibold text-foreground">Response Evaluation Profile</h3>
-                <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                  Overall score: {overview.overall_score}%
-                </p>
-              </div>
-              <Gauge className="h-5 w-5 text-primary shrink-0" />
-            </div>
-            <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <RadarChart data={overview.performance_metrics}>
-                  <PolarGrid stroke="hsl(var(--border))" />
-                  <PolarAngleAxis
-                    dataKey="subject"
-                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
-                  />
-                  <PolarRadiusAxis
-                    angle={30}
-                    domain={[0, 100]}
-                    tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
-                  />
-                  <Radar
-                    name="Score"
-                    dataKey="score"
-                    stroke={CHART_PALETTE.burntOrange}
-                    strokeWidth={2}
-                    fill={CHART_PALETTE.burntOrange}
-                    fillOpacity={0.25}
-                  />
-                  <Tooltip content={<ChartTooltip valuePrefix="Score" />} />
-                </RadarChart>
-              </ResponsiveContainer>
-            </div>
-          </PageCard>
-
+        <TabsContent value="patterns" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <PageCard className="p-5">
             <div className="mb-4">
               <h3 className="text-base font-semibold text-foreground">Incidents by Day of Week</h3>
               <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-                {trends.period} · Anonymous reporting: {trends.anonymous_reporting_rate}%
+                Non-spam stored reports grouped by local day
               </p>
             </div>
             <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dayOfWeekData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
-                  <XAxis
-                    dataKey="day"
-                    stroke="hsl(var(--muted-foreground))"
-                    fontSize={12}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <YAxis
-                    stroke="hsl(var(--muted-foreground))"
-                    fontSize={12}
-                    allowDecimals={false}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <Tooltip content={<ChartTooltip valuePrefix="Incidents" />} />
-                  <Bar
-                    dataKey="incidents"
-                    fill={CHART_PALETTE.mutedOlive}
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={44}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
+              {counts.analyzed_sample === 0 ? (
+                <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+                  Not enough data yet.
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dayOfWeekData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                    <XAxis
+                      dataKey="day"
+                      stroke="hsl(var(--muted-foreground))"
+                      fontSize={12}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <YAxis
+                      stroke="hsl(var(--muted-foreground))"
+                      fontSize={12}
+                      allowDecimals={false}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={<ChartTooltip valuePrefix="Incidents" />} />
+                    <Bar
+                      dataKey="incidents"
+                      fill={CHART_PALETTE.mutedOlive}
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={44}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </PageCard>
+
+          <PageCard className="p-5 space-y-5">
+            <div>
+              <h3 className="text-base font-semibold text-foreground">Classification &amp; Privacy Breakdown</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                How stored non-spam reports were processed and submitted
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-lg border border-border bg-muted/30">
+                <div className="text-[11px] font-medium text-muted-foreground">Automated AI Review</div>
+                <div className="text-xl font-bold tabular-nums text-foreground mt-0.5">
+                  {counts.gemini_classified}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg border border-border bg-muted/30">
+                <div className="text-[11px] font-medium text-muted-foreground">Basic Safety Check</div>
+                <div className="text-xl font-bold tabular-nums text-foreground mt-0.5">
+                  {counts.heuristic_classified}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg border border-border bg-muted/30">
+                <div className="text-[11px] font-medium text-muted-foreground">Avg AI Confidence</div>
+                <div className="text-base font-bold tabular-nums text-foreground mt-1">
+                  {avgGeminiConfidenceLabel}
+                </div>
+                {metrics.gemini_scored_count > 0 && (
+                  <div className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">
+                    Across {metrics.gemini_scored_count} AI-reviewed report{metrics.gemini_scored_count === 1 ? "" : "s"}
+                  </div>
+                )}
+              </div>
+              <div className="p-3.5 rounded-lg border border-border bg-muted/30">
+                <div className="text-[11px] font-medium text-muted-foreground">Anonymous Reports</div>
+                <div className="text-base font-bold tabular-nums text-foreground mt-1">
+                  {anonymousRateLabel}
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5 tabular-nums">
+                  {counts.anonymous_count} of {counts.analyzed_sample} reports
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-border">
+              <div className="text-xs font-semibold text-foreground">Category Counts</div>
+              {categoryData.length === 0 ? (
+                <p className="text-xs text-muted-foreground">Not enough data yet.</p>
+              ) : (
+                categoryData.map((cat) => {
+                  const max = categoryData[0]?.count || 1;
+                  return (
+                    <div key={cat.type}>
+                      <div className="flex items-center justify-between text-xs mb-1">
+                        <span className="font-medium text-foreground">{cat.type}</span>
+                        <span className="font-semibold tabular-nums text-foreground">{cat.count}</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full bg-primary rounded-full transition-all duration-300"
+                          style={{ width: `${Math.round((cat.count / max) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </PageCard>
         </TabsContent>
 
-        <TabsContent value="policies" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <TabsContent value="locations" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <PageCard className="p-5 space-y-4">
             <div>
               <h3 className="text-base font-semibold text-foreground">Campus Location Hotspots</h3>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Areas with the highest number of recorded reports
+                Areas with the highest number of recorded non-spam reports
               </p>
             </div>
             <div className="space-y-4">
@@ -345,67 +312,48 @@ export default function InsightsPage() {
                 );
               })}
               {hotspotData.length === 0 && (
-                <p className="text-sm text-muted-foreground">No location data recorded yet.</p>
+                <p className="text-sm text-muted-foreground">Not enough data yet.</p>
               )}
             </div>
           </PageCard>
 
           <PageCard className="p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-base font-semibold text-foreground">Policy Compliance</h3>
+                <h3 className="text-base font-semibold text-foreground">Data &amp; Review Safeguards</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Safety, privacy, and audit requirements
+                  Enforced rules protecting privacy and review integrity
                 </p>
               </div>
               <StatusBadge
-                label={`${policies.compliance_rate}% Compliant`}
-                className="bg-success/12 text-[#3A5D46] dark:text-[#B4D8BF] border-success/25 tabular-nums"
+                label="Enforced"
+                className="bg-success/12 text-[#3A5D46] dark:text-[#B4D8BF] border-success/25"
               />
             </div>
-            <Accordion type="multiple" defaultValue={policies.items.map((i) => i.label)}>
-              {policies.items.map((item) => (
+            <Accordion type="multiple" defaultValue={safeguards.map((s) => s.label)}>
+              {safeguards.map((item) => (
                 <AccordionItem key={item.label} value={item.label}>
                   <AccordionTrigger className="text-sm">
                     <span className="flex items-center gap-2 text-left">
-                      {item.status ? (
-                        <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
-                      ) : (
-                        <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-                      )}
+                      <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
                       {item.label}
                     </span>
                   </AccordionTrigger>
-                  <AccordionContent className="text-xs text-muted-foreground">
+                  <AccordionContent className="text-xs text-muted-foreground leading-relaxed">
                     {item.description}
                   </AccordionContent>
                 </AccordionItem>
               ))}
             </Accordion>
+            <div className="pt-2 flex items-start gap-2 text-[11px] text-muted-foreground">
+              <ShieldCheck className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
+              <span>
+                This page intentionally omits simulated scores, grades, or external regulatory compliance claims. All figures above come directly from stored records.
+              </span>
+            </div>
           </PageCard>
         </TabsContent>
       </Tabs>
-
-      <PageCard className="p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2">
-          <Lightbulb className="h-4 w-4 text-primary shrink-0" />
-          <h3 className="text-base font-semibold text-foreground">Key Takeaways & Recommendations</h3>
-        </div>
-        <div className="divide-y divide-border md:divide-y-0 md:grid md:grid-cols-2 md:gap-6">
-          {overview.lessons_learned.map((lesson) => (
-            <div key={lesson.title} className="py-3 md:py-0 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-foreground">{lesson.title}</span>
-                <StatusBadge
-                  label={`${lesson.impact} Impact`}
-                  className="bg-beige text-beige-foreground border-border"
-                />
-              </div>
-              <p className="text-xs text-muted-foreground leading-relaxed">{lesson.insight}</p>
-            </div>
-          ))}
-        </div>
-      </PageCard>
     </div>
   );
 }

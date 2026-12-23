@@ -57,14 +57,13 @@ export const auth = authInstance as Auth;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
 
-// Single authorized campus safety administrator (must match firestore.rules isAdmin())
-const DEFAULT_ADMIN_EMAIL = "nkp.main8946@gmail.com";
+// Single authorized campus safety administrator read from env (must match firestore.rules isAdmin())
 export const AUTHORIZED_ADMIN_EMAIL = (
-  (import.meta.env.VITE_ADMIN_EMAIL || "").split(",")[0]?.trim() || DEFAULT_ADMIN_EMAIL
+  (import.meta.env.VITE_ADMIN_EMAIL || "").split(",")[0]?.trim() || ""
 ).toLowerCase();
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = AUTHORIZED_ADMIN_EMAIL;
-export const BOOTSTRAPPED_ADMIN_EMAILS = [AUTHORIZED_ADMIN_EMAIL];
+export const BOOTSTRAPPED_ADMIN_EMAILS = AUTHORIZED_ADMIN_EMAIL ? [AUTHORIZED_ADMIN_EMAIL] : [];
 
 export enum OperationType {
   CREATE = "create",

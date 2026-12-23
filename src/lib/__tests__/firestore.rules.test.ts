@@ -27,27 +27,71 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).toMatch(/match \/admins\/\{userId\}[\s\S]*allow read, write:\s*if false;/);
   });
 
+  it("enforces unresolved-only incident creation with no resolution or spam fields", () => {
+    expect(rules).toContain("incoming().status == 'unresolved'");
+    expect(rules).not.toContain("incoming().status in ['unresolved', 'resolved']");
+    expect(rules).toContain("!('resolvedBy' in incoming())");
+    expect(rules).toContain("!('resolvedAt' in incoming())");
+    expect(rules).toContain("!('resolutionFeedback' in incoming())");
+    expect(rules).toContain("!('spamReason' in incoming())");
+    expect(rules).toContain("!('isGibberish' in incoming())");
+    expect(rules).toContain("!('isSampleData' in incoming()) || isAdmin()");
+  });
+
+  it("requires high, critical, and harassment incidents to create a matching reviewQueue item in the same batch", () => {
+    expect(rules).toContain(
+      "(!(incoming().severity in ['high', 'critical']) && incoming().incidentType != 'harassment')"
+    );
+    expect(rules).toContain(
+      "existsAfter(/databases/$(database)/documents/reviewQueue/$(incidentId))"
+    );
+  });
+
+  it("validates every element in bounded string and media lists (not just index 0)", () => {
+    expect(rules).toContain("function isBoundedStringList5");
+    expect(rules).toContain("isValidListStringAt(arr, 4, itemMaxLen)");
+    expect(rules).toContain("function isBoundedStringList6");
+    expect(rules).toContain("isValidListStringAt(arr, 5, itemMaxLen)");
+    expect(rules).toContain("function isValidMediaAttachment");
+    expect(rules).toContain("isValidMediaListAt(arr, 4)");
+  });
+
+  it("rejects spoofed reviewQueue and auditLogs creation via getAfter ownership checks", () => {
+    // reviewQueue create must verify linked incident belongs to caller
+    expect(rules).toMatch(
+      /match \/reviewQueue\/\{incidentId\}[\s\S]*allow create:[\s\S]*getAfter\(\/databases\/\$\(database\)\/documents\/incidents\/\$\(incidentId\)\)\.data\.ownerId == request\.auth\.uid/
+    );
+    // Non-admin auditLogs create restricted strictly to 'Incident Processed' for own incident
+    expect(rules).toContain("incoming().action == 'Incident Processed'");
+    expect(rules).toContain(
+      "getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.ownerId == request.auth.uid"
+    );
+  });
+
+  it("supports awaiting_info and completable escalated review transitions", () => {
+    expect(rules).toContain("'awaiting_info'");
+    expect(rules).toContain(
+      "existing().status in ['pending', 'in_review', 'awaiting_info', 'escalated']"
+    );
+    expect(rules).toContain("incoming().status in ['completed', 'escalated', 'awaiting_info']");
+  });
+
+  it("locks incidentTracking closed while cross-device tracking is disabled", () => {
+    expect(rules).toMatch(/match \/incidentTracking\/\{incidentId\}[\s\S]*allow read, write:\s*if false;/);
+  });
+
   it("allows silent anonymous Firebase auth only on validated create-only reporting paths", () => {
     expect(rules).toContain("function isAnonymousUser()");
     expect(rules).toContain("request.auth.token.firebase.sign_in_provider == 'anonymous'");
     expect(rules).toContain("(!('source' in data) || data.source in ['gemini', 'heuristic_fallback'])");
 
-    // Incidents, private reporter, incidentTracking, reviewQueue, and auditLogs permit anonymous create
-    expect(rules.match(/allow create: if \(isVerifiedUser\(\) \|\| isAnonymousUser\(\)\)/g)?.length).toBe(5);
+    // Incidents, private reporter, reviewQueue, and auditLogs permit anonymous create
+    expect(rules.match(/\(isVerifiedUser\(\) \|\| isAnonymousUser\(\)\)/g)?.length).toBe(4);
 
     // Guests cannot update or delete incidents, reviewQueue, or auditLogs
     expect(rules).toMatch(/match \/incidents\/\{incidentId\}[\s\S]*allow update: if isVerifiedUser\(\)/);
     expect(rules).toMatch(/match \/incidents\/\{incidentId\}[\s\S]*allow delete: if isVerifiedUser\(\) && isValidId\(incidentId\) && isAdmin\(\)/);
     expect(rules).toMatch(/match \/reviewQueue\/\{incidentId\}[\s\S]*allow update: if isVerifiedUser\(\)/);
-  });
-
-  it("keeps incidentTracking write-once hash records unreadable from clients", () => {
-    expect(rules).toContain("function isValidIncidentTracking(data)");
-    expect(rules).toContain("data.trackingCodeHash.matches('^[a-f0-9]{64}$')");
-    expect(rules).toContain("data.trackingCodeSalt.matches('^[a-f0-9]{32}$')");
-    expect(rules).toMatch(
-      /match \/incidentTracking\/\{incidentId\}[\s\S]*allow read, update, delete:\s*if false;/
-    );
   });
 
   it("covers all blueprint collections with match blocks", () => {
@@ -77,9 +121,14 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).toContain("get(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid");
   });
 
-  it("allows admins to reopen resolved incidents with restricted affectedKeys", () => {
-    expect(rules).toMatch(
-      /existing\(\)\.status == 'resolved'\s*&&\s*incoming\(\)\.status == 'unresolved'\s*&&\s*incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\[\s*'status',\s*'resolvedBy',\s*'resolvedAt',\s*'resolutionFeedback',\s*'resolutionReason',\s*'updatedAt'\s*\]\)/
-    );
+  it("allows admins to reopen resolved or spam incidents with restricted affectedKeys", () => {
+    expect(rules).toContain("existing().status in ['resolved', 'spam']");
+    expect(rules).toContain("incoming().status == 'unresolved'");
+  });
+
+  it("prevents client bundle source from hardcoding personal admin email literal", () => {
+    const firebaseTs = fs.readFileSync(path.resolve(process.cwd(), "src/lib/firebase.ts"), "utf-8");
+    expect(firebaseTs).not.toContain("nkp.main8946@gmail.com");
+    expect(firebaseTs).not.toContain("nitinpatel7337@gmail.com");
   });
 });

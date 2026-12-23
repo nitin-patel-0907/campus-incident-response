@@ -1,11 +1,13 @@
 import {
+  analyzeImageHeuristic,
   analyzeIncidentHeuristic,
   clampStr,
   detectSpam,
+  pickHigherSeverity,
   sanitizeId,
 } from "@/lib/incidentEngine";
 
-describe("incidentEngine", () => {
+describe("incidentEngine (safety-critical Phase 1)", () => {
   describe("clampStr & sanitizeId", () => {
     it("trims whitespace and clamps strings to the specified max length", () => {
       expect(clampStr("   hello world   ", 5)).toBe("hello");
@@ -19,67 +21,132 @@ describe("incidentEngine", () => {
     });
   });
 
-  describe("detectSpam", () => {
-    it("flags overly short text as gibberish", () => {
-      const result = detectSpam("hi");
-      expect(result.isSpam).toBe(true);
-      expect(result.category).toBe("gibberish");
-    });
-
-    it("flags keyboard-mash and repetitive sequences as gibberish", () => {
-      expect(detectSpam("asdfgh jkl random").isSpam).toBe(true);
-      expect(detectSpam("aaaaaaaa help").isSpam).toBe(true);
-    });
-
-    it("flags commercial spam phrases", () => {
-      const result = detectSpam("Claim your free gift card right now");
-      expect(result.isSpam).toBe(true);
-      expect(result.category).toBe("commercial_spam");
-    });
-
-    it("accepts a legitimate campus incident report", () => {
-      const result = detectSpam(
-        "My laptop backpack was stolen from the 3rd floor quiet study room at the library."
-      );
-      expect(result.isSpam).toBe(false);
-    });
-  });
-
-  describe("analyzeIncidentHeuristic", () => {
-    it("classifies a normal theft report with expected type, location, severity, and source", () => {
+  describe("whole-word matching & emergency coverage", () => {
+    it("does NOT false-match substrings like 'rob' in 'problem', 'hall' in 'shall', or 'lot' in 'a lot'", () => {
       const result = analyzeIncidentHeuristic({
-        report: "My laptop was stolen from the Main Campus library desk.",
-        executionMode: "simulate",
+        report: "We shall fix a lot of minor problems with the printer later.",
         incidentType: "auto",
         severity: "auto",
         location: "",
         anonymous: false,
       });
 
-      expect(result.incidentType).toBe("theft");
-      expect(result.severity).toBe("medium");
-      expect(result.location).toBe("Main Campus Library");
-      expect(result.humanReviewRequired).toBe(false);
-      expect(result.status).toBe("resolved");
-      expect(result.source).toBe("heuristic_fallback");
+      expect(result.incidentType).not.toBe("theft");
+      expect(result.location).toBe("Campus Grounds");
+      expect(result.status).toBe("unresolved");
     });
 
-    it("escalates critical medical emergencies to human review", () => {
+    it.each([
+      "There is a fire and thick smoke in the lab",
+      "Strong gas leak near the cafeteria kitchen",
+      "Someone has a gun near the north gate",
+      "He pulled a knife during an argument",
+      "Active shooting reported near the auditorium",
+      "Suspicious bomb threat message received",
+      "A student is not breathing and collapsed on the stairs",
+      "He is bleeding heavily from his arm",
+      "Possible overdose in the residence hall",
+      "Student mentioned suicide and self-harm",
+      "Hostel mein aag lagi hai aur dhua nikal raha hai",
+      "Kisi ke paas bandook aur chaku hai bachao",
+      "Ladka behosh ho gaya hai saans nahi aa rahi",
+    ])("routes emergency report to high/critical and human review: %s", (report) => {
       const result = analyzeIncidentHeuristic({
-        report: "Emergency: a student is unconscious near the science lab stairwell.",
-        executionMode: "execute",
+        report,
         incidentType: "auto",
         severity: "auto",
         location: "",
         anonymous: true,
       });
 
-      expect(result.incidentType).toBe("medical");
-      expect(result.severity).toBe("critical");
-      expect(result.priority).toBe("urgent");
+      expect(["high", "critical"]).toContain(result.severity);
       expect(result.humanReviewRequired).toBe(true);
       expect(result.status).toBe("unresolved");
-      expect(result.source).toBe("heuristic_fallback");
+    });
+
+    it("unsure fallback classifies at least medium and requires human review", () => {
+      const result = analyzeIncidentHeuristic({
+        report: "Something strange happened near the fountain earlier today.",
+        incidentType: "auto",
+        severity: "auto",
+        location: "",
+        anonymous: false,
+      });
+
+      expect(["medium", "high", "critical"]).toContain(result.severity);
+      expect(result.humanReviewRequired).toBe(true);
+      expect(result.status).toBe("unresolved");
+      expect(result.confidenceScore).toBeNull();
+    });
+  });
+
+  describe("detectSpam", () => {
+    it("flags overly short text as gibberish without auto-resolving", () => {
+      const result = detectSpam("hi");
+      expect(result.isSpam).toBe(true);
+      expect(result.category).toBe("gibberish");
+    });
+
+    it("NEVER flags repeated characters if an emergency word is present", () => {
+      const result = detectSpam("Nooooooooo help he has a knife!!");
+      expect(result.isSpam).toBe(false);
+    });
+
+    it("flags commercial spam phrases for review", () => {
+      const result = detectSpam("Claim your free gift card right now");
+      expect(result.isSpam).toBe(true);
+      expect(result.category).toBe("commercial_spam");
+    });
+  });
+
+  describe("status, severity reconciliation, and image fallback", () => {
+    it("ALWAYS saves new reports as unresolved (never auto-resolved)", () => {
+      const result = analyzeIncidentHeuristic({
+        report: "A corridor light is flickering on the second floor.",
+        incidentType: "auto",
+        severity: "low",
+        location: "Main Campus Library",
+        anonymous: false,
+      });
+
+      expect(result.status).toBe("unresolved");
+      expect(result.resolutionReason).not.toContain("Automated response and mitigation completed");
+    });
+
+    it("keeps the higher of user-selected vs AI-suggested severity and records both", () => {
+      expect(pickHigherSeverity("low", "critical")).toEqual({
+        effective: "critical",
+        userSelected: "low",
+        aiSuggested: "critical",
+      });
+      expect(pickHigherSeverity("high", "low")).toEqual({
+        effective: "high",
+        userSelected: "high",
+        aiSuggested: "low",
+      });
+    });
+
+    it("saves suspected spam as unresolved with humanReviewRequired=true", () => {
+      const result = analyzeIncidentHeuristic({
+        report: "asdfgh zxcvbnm blahblahblah",
+        incidentType: "auto",
+        severity: "auto",
+        location: "",
+        anonymous: true,
+      });
+
+      expect(result.isSpam).toBe(true);
+      expect(result.status).toBe("unresolved");
+      expect(result.humanReviewRequired).toBe(true);
+    });
+
+    it("returns honest unanalyzed metadata for filename image fallback (no Verified, no score)", () => {
+      const fallback = analyzeImageHeuristic("photo.jpg");
+      expect(fallback.analyzed).toBe(false);
+      expect(fallback.authenticity_score).toBeNull();
+      expect(fallback.requires_human_review).toBe(true);
+      expect(fallback.scene_description.toLowerCase()).toContain("not analyzed");
+      expect(fallback.scene_description.toLowerCase()).not.toContain("verified");
     });
   });
 });

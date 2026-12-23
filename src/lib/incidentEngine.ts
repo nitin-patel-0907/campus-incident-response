@@ -11,7 +11,8 @@ import {
   analyzeImageHeuristic,
   clampStr,
   classifyIncidentHeuristic,
-  detectSpam,
+  getSuggestedActions,
+  pickHigherSeverity,
 } from "@/lib/heuristics";
 
 export {
@@ -25,8 +26,11 @@ export {
   clampStr,
   sanitizeId,
   detectSpam,
+  hasEmergencySignal,
   classifyIncidentHeuristic,
   analyzeImageHeuristic,
+  getSuggestedActions,
+  pickHigherSeverity,
 } from "@/lib/heuristics";
 
 export type {
@@ -46,16 +50,17 @@ export interface ImageAnalysisResult {
   content_type: string;
   size: number;
   source: ClassificationSource;
+  analyzed: boolean;
   ai_analysis: {
     objects_detected: string[];
     scene_description: string;
-    confidence: number;
-    real_world_score: number;
+    confidence: number | null;
+    real_world_score: number | null;
     is_real_world_content: boolean;
     content_type: string;
   };
   authenticity_analysis: {
-    authenticity_score: number;
+    authenticity_score: number | null;
     manipulation_detected: boolean;
     metadata_consistent: boolean;
   };
@@ -72,27 +77,37 @@ function formatImageAnalysisResult(
   analysis: ImageHeuristicAnalysis
 ): ImageAnalysisResult {
   const isRealWorld = Boolean(analysis.is_real_world_content);
-  const authenticityScore = Math.max(0, Math.min(100, Number(analysis.authenticity_score) || 0));
+  const wasAnalyzed = Boolean(analysis.analyzed && analysis.source === "gemini");
+  const authenticityScore =
+    wasAnalyzed && typeof analysis.authenticity_score === "number" && Number.isFinite(analysis.authenticity_score)
+      ? Math.max(0, Math.min(100, Math.round(analysis.authenticity_score)))
+      : null;
+
   return {
-    file_id: `IMG-${Date.now()}`,
+    file_id: `IMG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
     filename: clampStr(file.name, 120) || "image",
     content_type: file.type || "image/unknown",
     size: file.size,
     source: analysis.source,
+    analyzed: wasAnalyzed,
     ai_analysis: {
       objects_detected: analysis.objects_detected,
       scene_description: analysis.scene_description,
-      confidence: isRealWorld ? 90 : 75,
+      confidence: authenticityScore,
       real_world_score: authenticityScore,
       is_real_world_content: isRealWorld,
-      content_type: isRealWorld ? "real_world" : "non_real_world",
+      content_type: !wasAnalyzed ? "unanalyzed" : isRealWorld ? "real_world" : "non_real_world",
     },
     authenticity_analysis: {
       authenticity_score: authenticityScore,
       manipulation_detected: !isRealWorld,
-      metadata_consistent: true,
+      metadata_consistent: wasAnalyzed,
     },
-    requires_human_review: Boolean(analysis.requires_human_review) || !isRealWorld || authenticityScore < 80,
+    requires_human_review:
+      !wasAnalyzed ||
+      Boolean(analysis.requires_human_review) ||
+      !isRealWorld ||
+      (authenticityScore !== null && authenticityScore < 80),
   };
 }
 
@@ -119,23 +134,34 @@ export async function analyzeImageWithAI(file: File): Promise<ImageAnalysisResul
       throw new Error("Invalid image analysis response shape");
     }
 
+    const isGemini = data.source === "gemini";
     return formatImageAnalysisResult(file, {
       objects_detected: data.objects_detected.map((item) => clampStr(String(item), 120)),
       scene_description: clampStr(data.scene_description, BLUEPRINT_LIMITS.explanationMax),
       is_real_world_content: data.is_real_world_content,
       authenticity_score:
-        typeof data.authenticity_score === "number" ? data.authenticity_score : 80,
-      requires_human_review: Boolean(data.requires_human_review),
-      source: data.source === "gemini" ? "gemini" : "heuristic_fallback",
+        isGemini && typeof data.authenticity_score === "number" ? data.authenticity_score : null,
+      requires_human_review: !isGemini || Boolean(data.requires_human_review),
+      analyzed: isGemini,
+      source: isGemini ? "gemini" : "heuristic_fallback",
     });
   } catch {
     return analyzeImageLocally(file);
   }
 }
 
+export interface MediaAttachmentMetadata {
+  filename: string;
+  source: ClassificationSource;
+  analyzed: boolean;
+  requiresHumanReview: boolean;
+  summary: string;
+  objectsDetected: string[];
+  authenticityScore: number | null;
+}
+
 export interface IncidentDraftInput {
   report: string;
-  executionMode: "simulate" | "execute";
   incidentType: string;
   severity: string;
   location: string;
@@ -145,21 +171,23 @@ export interface IncidentDraftInput {
   reporterRole?: string;
   contact?: string;
   uploadedImages?: ImageAnalysisResult[];
+  // Optional legacy field kept ignored in UI
+  executionMode?: "simulate" | "execute";
 }
 
 export interface AnalyzedIncidentPayload {
   incidentId: string;
   incidentType: IncidentType;
   severity: SeverityLevel;
+  userSelectedSeverity: SeverityLevel | null;
+  aiSuggestedSeverity: SeverityLevel;
   priority: PriorityLevel;
   location: string;
   description: string;
-  status: "unresolved" | "resolved";
-  executionMode: "simulate" | "execute";
+  status: "unresolved";
+  executionMode: "execute";
   anonymous: boolean;
-  confidenceScore: number;
-  overallScore: number;
-  effectivenessRating: string;
+  confidenceScore: number | null;
   humanReviewRequired: boolean;
   reviewReasons: string[];
   reviewExplanation: string;
@@ -169,9 +197,7 @@ export interface AnalyzedIncidentPayload {
   isSpam: boolean;
   spamReason: string;
   source: ClassificationSource;
-  categoryScores: Array<{ category: string; score: number }>;
-  successRate: number;
-  preparednessScore: number;
+  mediaAttachments: MediaAttachmentMetadata[];
 }
 
 function buildAnalyzedPayload(
@@ -186,9 +212,9 @@ function buildAnalyzedPayload(
     ? (input.incidentType as IncidentType)
     : classification.incidentType;
 
-  const severity: SeverityLevel = ALLOWED_SEVERITIES.includes(input.severity as SeverityLevel)
-    ? (input.severity as SeverityLevel)
-    : classification.severity;
+  // Safety rule: ALWAYS keep the higher of user-selected vs. AI/rule-suggested severity
+  const severityCheck = pickHigherSeverity(input.severity, classification.severity);
+  const severity = severityCheck.effective;
 
   const explicitLocation = clampStr(input.location, BLUEPRINT_LIMITS.locationMax);
   const location =
@@ -198,17 +224,42 @@ function buildAnalyzedPayload(
 
   const incidentId = `INC-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
+  const mediaAttachments: MediaAttachmentMetadata[] = (input.uploadedImages || [])
+    .slice(0, 5)
+    .map((img) => ({
+      filename: clampStr(img.filename, 120) || "image",
+      source: img.source,
+      analyzed: img.analyzed,
+      requiresHumanReview: img.requires_human_review,
+      summary: clampStr(img.ai_analysis.scene_description, BLUEPRINT_LIMITS.listItemMax),
+      objectsDetected: img.ai_analysis.objects_detected
+        .slice(0, 5)
+        .map((obj) => clampStr(obj, 80)),
+      authenticityScore: img.authenticity_analysis.authenticity_score,
+    }));
+
   const reviewReasons: string[] = [];
   if (severity === "critical" || severity === "high") {
     reviewReasons.push(`Elevated severity level: ${severity.toUpperCase()}`);
   }
   if (incidentType === "harassment") {
-    reviewReasons.push("Title IX sensitive report verification");
+    reviewReasons.push("Sensitive harassment report requires administrator review");
   }
-  if (input.uploadedImages && input.uploadedImages.some((img) => img.requires_human_review)) {
-    reviewReasons.push("Uploaded media flagged for authenticity verification");
-  } else if (input.uploadedImages && input.uploadedImages.length > 0) {
-    reviewReasons.push("Uploaded media evidence attached");
+  if (classification.isSpam) {
+    reviewReasons.push(
+      clampStr(
+        `Suspected spam or low-detail text: ${classification.spamReason || "needs manual check"}`,
+        BLUEPRINT_LIMITS.listItemMax
+      )
+    );
+  }
+  if (classification.isUnsure) {
+    reviewReasons.push("Automatic triage could not determine category with certainty");
+  }
+  if (mediaAttachments.some((img) => img.requiresHumanReview || !img.analyzed)) {
+    reviewReasons.push("Attached photo needs manual authenticity check");
+  } else if (mediaAttachments.length > 0) {
+    reviewReasons.push("Photo evidence metadata attached");
   }
   if (input.anonymous && (severity === "medium" || severity === "high" || severity === "critical")) {
     reviewReasons.push("Anonymous medium+ severity report");
@@ -220,20 +271,20 @@ function buildAnalyzedPayload(
   const humanReviewRequired = boundedReasons.length > 0;
   const reviewExplanation = humanReviewRequired
     ? clampStr(
-        `Incident ${incidentId} flagged for human review: ${boundedReasons.join("; ")}.`,
+        `Incident ${incidentId} flagged for administrator review: ${boundedReasons.join("; ")}.`,
         BLUEPRINT_LIMITS.explanationMax
       )
     : "";
 
-  const confidenceScore = Math.max(0, Math.min(100, Math.round(classification.confidence)));
-  const overallScore = humanReviewRequired ? 84 : 93;
-  const status: "unresolved" | "resolved" = humanReviewRequired ? "unresolved" : "resolved";
+  const confidenceScore =
+    classification.source === "gemini" && Number.isFinite(classification.confidence)
+      ? Math.max(0, Math.min(100, Math.round(classification.confidence)))
+      : null;
 
-  const immediateActions = [
-    clampStr(`Dispatch patrol unit to verify situation at ${location}`, BLUEPRINT_LIMITS.listItemMax),
-    clampStr("Secure scene and collect preliminary statements", BLUEPRINT_LIMITS.listItemMax),
-    clampStr("Review security camera footage covering nearby zone", BLUEPRINT_LIMITS.listItemMax),
-  ];
+  // Safety rule: new reports are ALWAYS saved as "unresolved". Only an admin can resolve.
+  const status = "unresolved" as const;
+
+  const immediateActions = getSuggestedActions(incidentType, location, severity);
 
   const priority: PriorityLevel =
     severity === "critical"
@@ -248,34 +299,27 @@ function buildAnalyzedPayload(
     incidentId,
     incidentType,
     severity,
+    userSelectedSeverity: severityCheck.userSelected,
+    aiSuggestedSeverity: severityCheck.aiSuggested,
     priority,
     location,
     description: reportText,
     status,
-    executionMode: input.executionMode,
+    executionMode: "execute",
     anonymous: input.anonymous,
     confidenceScore,
-    overallScore,
-    effectivenessRating: overallScore > 90 ? "Excellent" : "Good",
     humanReviewRequired,
     reviewReasons: boundedReasons,
     reviewExplanation,
     immediateActions,
     resolutionReason: humanReviewRequired
-      ? "Routed to Human Review Queue for administrative verification"
-      : "Automated response and mitigation completed",
+      ? "Awaiting administrator review"
+      : "Submitted — awaiting administrator review",
     reasoningSummary: clampStr(classification.reasoningSummary, BLUEPRINT_LIMITS.explanationMax),
     isSpam: classification.isSpam,
     spamReason: clampStr(classification.spamReason, BLUEPRINT_LIMITS.spamReasonMax),
     source: classification.source,
-    categoryScores: [
-      { category: "Intake & Classification", score: confidenceScore },
-      { category: "Response Plan Formulation", score: 92 },
-      { category: "Safety Policy Compliance", score: 98 },
-      { category: "Execution Readiness", score: 89 },
-    ],
-    successRate: 94,
-    preparednessScore: 95,
+    mediaAttachments,
   };
 }
 
@@ -285,17 +329,8 @@ export function analyzeIncidentHeuristic(input: IncidentDraftInput): AnalyzedInc
 }
 
 export async function classifyIncident(input: IncidentDraftInput): Promise<AnalyzedIncidentPayload> {
-  // Fast local spam guard avoids unnecessary AI calls for trivial gibberish
-  const localSpam = detectSpam(input.report);
-  if (localSpam.isSpam) {
-    return buildAnalyzedPayload(input, {
-      ...classifyIncidentHeuristic(input.report),
-      isSpam: true,
-      spamReason: localSpam.reason,
-      confidence: Math.round(localSpam.confidence * 100),
-      source: "heuristic_fallback",
-    });
-  }
+  // Always run local heuristic safety net so emergency signals are never missed even if AI downplays them
+  const localHeuristic = classifyIncidentHeuristic(input.report);
 
   try {
     const res = await fetch("/api/v1/ai/classify-incident", {
@@ -318,22 +353,39 @@ export async function classifyIncident(input: IncidentDraftInput): Promise<Analy
       throw new Error("Invalid classification response shape");
     }
 
+    // Never let an AI call downgrade an explicit local emergency keyword signal
+    const aiSeverity = data.severity as SeverityLevel;
+    const mergedSeverity = localHeuristic.hasEmergencySignal
+      ? pickHigherSeverity(localHeuristic.severity, aiSeverity).effective
+      : aiSeverity;
+
+    const mergedType: IncidentType =
+      localHeuristic.hasEmergencySignal && data.incidentType === "other"
+        ? localHeuristic.incidentType
+        : (data.incidentType as IncidentType);
+
     const validated: IncidentClassificationResult = {
-      incidentType: data.incidentType as IncidentType,
-      severity: data.severity as SeverityLevel,
-      location: clampStr(data.location, BLUEPRINT_LIMITS.locationMax) || "Campus Grounds",
-      isSpam: data.isSpam,
-      spamReason: clampStr(data.spamReason || "", BLUEPRINT_LIMITS.spamReasonMax),
+      incidentType: mergedType,
+      severity: mergedSeverity,
+      location: clampStr(data.location, BLUEPRINT_LIMITS.locationMax) || localHeuristic.location,
+      isSpam: localHeuristic.hasEmergencySignal ? false : Boolean(data.isSpam),
+      spamReason: localHeuristic.hasEmergencySignal
+        ? ""
+        : clampStr(data.spamReason || "", BLUEPRINT_LIMITS.spamReasonMax),
       confidence:
-        typeof data.confidence === "number" && Number.isFinite(data.confidence)
+        data.source === "gemini" &&
+        typeof data.confidence === "number" &&
+        Number.isFinite(data.confidence)
           ? Math.max(0, Math.min(100, data.confidence))
-          : 85,
+          : 0,
       reasoningSummary: clampStr(data.reasoningSummary || "", BLUEPRINT_LIMITS.explanationMax),
       source: data.source === "gemini" ? "gemini" : "heuristic_fallback",
+      hasEmergencySignal: localHeuristic.hasEmergencySignal,
+      isUnsure: data.source !== "gemini" && localHeuristic.isUnsure,
     };
 
     return buildAnalyzedPayload(input, validated);
   } catch {
-    return analyzeIncidentHeuristic(input);
+    return buildAnalyzedPayload(input, localHeuristic);
   }
 }

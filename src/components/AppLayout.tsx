@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
@@ -28,9 +28,16 @@ import {
   Loader2,
   UserX,
   RefreshCw,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
-import { fetchDashboardAnalyticsFromFirestore } from "@/lib/firestoreStore";
+import {
+  fetchDashboardAnalyticsFromFirestore,
+  subscribeToAllIncidents,
+} from "@/lib/firestoreStore";
+import { EmergencyBar } from "@/components/EmergencyBar";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -54,7 +61,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { cn, formatLabel, formatShortDate, severityBadgeClass } from "@/lib/utils";
+import {
+  cn,
+  formatLabel,
+  formatShortDate,
+  formatUserFriendlyError,
+  severityBadgeClass,
+} from "@/lib/utils";
 import { StatusBadge } from "@/components/DashboardPrimitives";
 
 const OPERATIONS_NAV = [
@@ -82,6 +95,7 @@ export function AppLayout() {
   const [adminPassword, setAdminPassword] = useState("");
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [endingGuest, setEndingGuest] = useState(false);
+  const [confirmEndGuestOpen, setConfirmEndGuestOpen] = useState(false);
   const { resolvedTheme, setTheme } = useTheme();
   const queryClient = useQueryClient();
   const {
@@ -104,6 +118,105 @@ export function AppLayout() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const [alertSoundEnabled, setAlertSoundEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("campus_safety_alert_sound") === "on";
+    } catch {
+      return false;
+    }
+  });
+  const alertSoundRef = useRef(alertSoundEnabled);
+  alertSoundRef.current = alertSoundEnabled;
+  const seenHighIdsRef = useRef<Set<string> | null>(null);
+  const [liveHighCount, setLiveHighCount] = useState<number | null>(null);
+
+  const toggleAlertSound = () => {
+    setAlertSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("campus_safety_alert_sound", next ? "on" : "off");
+      } catch {
+        // Ignore storage restrictions
+      }
+      toast.success(next ? "High/critical alert sound enabled." : "High/critical alert sound muted.");
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!authReady || !isAdmin || !user?.uid) {
+      seenHighIdsRef.current = null;
+      setLiveHighCount(null);
+      return;
+    }
+
+    const playAlertTone = () => {
+      if (!alertSoundRef.current) return;
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.setValueAtTime(880, ctx.currentTime + 0.14);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.45);
+      } catch {
+        // Browser may block autoplay audio before interaction
+      }
+    };
+
+    const unsubscribe = subscribeToAllIncidents(
+      "all",
+      (rows) => {
+        const openHigh = rows.filter(
+          (inc) =>
+            (inc.status === "unresolved" || inc.status === "in_progress") &&
+            (inc.severity === "critical" || inc.severity === "high")
+        );
+        setLiveHighCount(openHigh.length);
+
+        const currentIds = new Set(openHigh.map((i) => i.id));
+        if (seenHighIdsRef.current === null) {
+          seenHighIdsRef.current = currentIds;
+          return;
+        }
+
+        const newlyArrived = openHigh.filter((inc) => !seenHighIdsRef.current!.has(inc.id));
+        seenHighIdsRef.current = currentIds;
+        if (newlyArrived.length > 0) {
+          playAlertTone();
+          const top = newlyArrived[0];
+          toast.error(
+            `New ${top.severity.toUpperCase()} incident: ${formatLabel(top.incident_type)} at ${top.location}`,
+            {
+              duration: 10000,
+              action: {
+                label: "Review",
+                onClick: () => navigate("/admin"),
+              },
+            }
+          );
+          queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
+          queryClient.invalidateQueries({ queryKey: ["review-queue"] });
+        }
+      },
+      () => {
+        // Leave badge unchanged on transient subscription failure
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [authReady, isAdmin, user?.uid, navigate, queryClient]);
+
   // Strictly scoped to current user's UID when not admin; never exposes campus-wide data to guests.
   const { data: analyticsData } = useQuery({
     queryKey: ["dashboard-analytics", user?.uid, isAdmin],
@@ -119,9 +232,10 @@ export function AppLayout() {
   const activeAlerts = (analyticsData?.recent_incidents || []).filter(
     (inc) => inc.status === "unresolved" || inc.status === "in_progress"
   );
-  const priorityAlertCount = activeAlerts.filter(
-    (inc) => inc.severity === "critical" || inc.severity === "high"
-  ).length;
+  const priorityAlertCount =
+    isAdmin && liveHighCount !== null
+      ? liveHighCount
+      : activeAlerts.filter((inc) => inc.severity === "critical" || inc.severity === "high").length;
 
   const currentNav = location.pathname.startsWith("/admin")
     ? { label: "Admin Panel" }
@@ -166,10 +280,12 @@ export function AppLayout() {
     try {
       await endGuestSession();
       queryClient.clear();
+      setConfirmEndGuestOpen(false);
+      setMobileOpen(false);
       toast.success("Guest session cleared. A fresh session has started.");
       navigate("/", { replace: true });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not end guest session.");
+      toast.error(formatUserFriendlyError(err, "Could not end guest session."));
     } finally {
       setEndingGuest(false);
     }
@@ -182,7 +298,7 @@ export function AppLayout() {
       toast.success("Signed out of administrator mode.");
       navigate("/", { replace: true });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to sign out.");
+      toast.error(formatUserFriendlyError(err, "Failed to sign out."));
     }
   };
 
@@ -392,7 +508,7 @@ export function AppLayout() {
                   <button
                     type="button"
                     disabled={endingGuest}
-                    onClick={() => void handleEndGuestSession()}
+                    onClick={() => setConfirmEndGuestOpen(true)}
                     aria-label="End guest session"
                     className={cn(
                       "w-full flex items-center gap-2.5 rounded-lg py-2 text-xs font-medium text-sidebar-muted hover:text-sidebar-accent-foreground hover:bg-sidebar-accent border border-sidebar-border/80 transition-colors disabled:opacity-50",
@@ -516,7 +632,7 @@ export function AppLayout() {
                 })}
             </nav>
 
-            {isAdmin && (
+            {isAdmin ? (
               <div className="p-4 border-t border-sidebar-border space-y-3">
                 <div className="text-xs">
                   <div className="font-semibold text-sidebar-accent-foreground truncate">
@@ -531,12 +647,31 @@ export function AppLayout() {
                   variant="outline"
                   size="sm"
                   onClick={() => void handleSignOut()}
-                  className="w-full border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                  className="w-full min-h-[44px] border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Sign Out
                 </Button>
               </div>
+            ) : (
+              user?.isAnonymous && (
+                <div className="p-4 border-t border-sidebar-border">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={endingGuest}
+                    onClick={() => {
+                      setMobileOpen(false);
+                      setConfirmEndGuestOpen(true);
+                    }}
+                    className="w-full min-h-[44px] border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                  >
+                    <UserX className="h-3.5 w-3.5" />
+                    {endingGuest ? "Clearing..." : "End Guest Session"}
+                  </Button>
+                </div>
+              )
             )}
           </aside>
         </div>
@@ -586,13 +721,29 @@ export function AppLayout() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-80 max-w-[90vw] p-0 overflow-hidden">
-                <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+                <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">
                     {isAdmin ? "Active Incidents" : "My Open Reports"}
                   </span>
-                  <span className="text-[11px] text-muted-foreground tabular-nums">
-                    {activeAlerts.length} open
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      {activeAlerts.length} open
+                    </span>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={toggleAlertSound}
+                        aria-label={alertSoundEnabled ? "Mute alert sound" : "Enable alert sound"}
+                        className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                      >
+                        {alertSoundEnabled ? (
+                          <Volume2 className="h-3.5 w-3.5 text-primary" />
+                        ) : (
+                          <VolumeX className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="max-h-72 overflow-y-auto divide-y divide-border">
                   {activeAlerts.slice(0, 5).map((inc) => (
@@ -696,6 +847,8 @@ export function AppLayout() {
             )}
           </div>
         </header>
+
+        <EmergencyBar />
 
         {!user?.uid &&
           sessionShortError &&
@@ -841,6 +994,17 @@ export function AppLayout() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmEndGuestOpen}
+        onOpenChange={setConfirmEndGuestOpen}
+        title="End this guest session?"
+        description="This clears your current browser session and starts a fresh guest ID. You will no longer see reports submitted under this session in Incident History on this device. Use this on shared computers."
+        confirmLabel="End Guest Session"
+        destructive
+        busy={endingGuest}
+        onConfirm={() => void handleEndGuestSession()}
+      />
     </div>
   );
 }

@@ -27,6 +27,7 @@ service cloud.firestore {
 
     // Single authorized campus safety administrator:
     // requires verified email + exact email match + server-issued admin custom claim.
+    // To change the administrator email, edit the string literal on the line below and redeploy rules.
     function isAdmin() {
       return isVerifiedUser() &&
         request.auth.token.email == 'nkp.main8946@gmail.com' &&
@@ -52,10 +53,57 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
-    function isBoundedStringList(arr, maxLen) {
+    function isValidListStringAt(arr, idx, maxLen) {
+      return arr.size() <= idx || (arr[idx] is string && arr[idx].size() <= maxLen);
+    }
+
+    // Validate EVERY element in bounded string lists (up to 5 or 6 items).
+    function isBoundedStringList5(arr, itemMaxLen) {
       return arr is list &&
-        arr.size() <= maxLen &&
-        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 240));
+        arr.size() <= 5 &&
+        isValidListStringAt(arr, 0, itemMaxLen) &&
+        isValidListStringAt(arr, 1, itemMaxLen) &&
+        isValidListStringAt(arr, 2, itemMaxLen) &&
+        isValidListStringAt(arr, 3, itemMaxLen) &&
+        isValidListStringAt(arr, 4, itemMaxLen);
+    }
+
+    function isBoundedStringList6(arr, itemMaxLen) {
+      return arr is list &&
+        arr.size() <= 6 &&
+        isValidListStringAt(arr, 0, itemMaxLen) &&
+        isValidListStringAt(arr, 1, itemMaxLen) &&
+        isValidListStringAt(arr, 2, itemMaxLen) &&
+        isValidListStringAt(arr, 3, itemMaxLen) &&
+        isValidListStringAt(arr, 4, itemMaxLen) &&
+        isValidListStringAt(arr, 5, itemMaxLen);
+    }
+
+    function isValidMediaAttachment(item) {
+      return item is map &&
+        item.keys().hasAll(['filename', 'source', 'analyzed', 'requiresHumanReview', 'summary', 'objectsDetected']) &&
+        item.keys().hasOnly(['filename', 'source', 'analyzed', 'requiresHumanReview', 'summary', 'objectsDetected', 'authenticityScore']) &&
+        isValidShortString(item.filename, 1, 120) &&
+        item.source in ['gemini', 'heuristic_fallback'] &&
+        item.analyzed is bool &&
+        item.requiresHumanReview is bool &&
+        isValidShortString(item.summary, 0, 240) &&
+        isBoundedStringList5(item.objectsDetected, 80) &&
+        (!('authenticityScore' in item) || (item.authenticityScore is number && item.authenticityScore >= 0 && item.authenticityScore <= 100));
+    }
+
+    function isValidMediaListAt(arr, idx) {
+      return arr.size() <= idx || isValidMediaAttachment(arr[idx]);
+    }
+
+    function isBoundedMediaList(arr) {
+      return arr is list &&
+        arr.size() <= 5 &&
+        isValidMediaListAt(arr, 0) &&
+        isValidMediaListAt(arr, 1) &&
+        isValidMediaListAt(arr, 2) &&
+        isValidMediaListAt(arr, 3) &&
+        isValidMediaListAt(arr, 4);
     }
 
     // --- Entity Validation Blueprints (No existing() or diff() inside) ---
@@ -82,17 +130,18 @@ service cloud.firestore {
     function isValidIncident(data) {
       return data.keys().hasAll([
           'incidentId', 'ownerId', 'incidentType', 'severity', 'priority',
-          'location', 'description', 'status', 'executionMode', 'anonymous',
-          'confidenceScore', 'overallScore', 'effectivenessRating',
+          'location', 'description', 'status', 'anonymous',
           'humanReviewRequired', 'resolutionReason', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
           'incidentId', 'ownerId', 'incidentType', 'severity', 'priority',
           'location', 'description', 'status', 'executionMode', 'anonymous',
           'confidenceScore', 'overallScore', 'effectivenessRating',
+          'userSelectedSeverity', 'aiSuggestedSeverity',
           'humanReviewRequired', 'reviewReasons', 'reviewExplanation',
           'immediateActions', 'resolutionReason', 'resolutionFeedback',
           'resolvedBy', 'resolvedAt', 'spamReason', 'isGibberish', 'source',
+          'mediaAttachments', 'isSampleData',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.incidentId) &&
@@ -103,15 +152,17 @@ service cloud.firestore {
         isValidShortString(data.location, 2, 160) &&
         isValidShortString(data.description, 5, 2000) &&
         data.status in ['unresolved', 'resolved', 'in_progress', 'spam'] &&
-        data.executionMode in ['simulate', 'execute'] &&
+        (!('executionMode' in data) || data.executionMode in ['simulate', 'execute']) &&
         data.anonymous is bool &&
-        data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
-        data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100 &&
-        isValidShortString(data.effectivenessRating, 1, 40) &&
+        (!('confidenceScore' in data) || (data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100)) &&
+        (!('overallScore' in data) || (data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100)) &&
+        (!('effectivenessRating' in data) || isValidShortString(data.effectivenessRating, 1, 40)) &&
+        (!('userSelectedSeverity' in data) || data.userSelectedSeverity in ['low', 'medium', 'high', 'critical']) &&
+        (!('aiSuggestedSeverity' in data) || data.aiSuggestedSeverity in ['low', 'medium', 'high', 'critical']) &&
         data.humanReviewRequired is bool &&
-        (!('reviewReasons' in data) || isBoundedStringList(data.reviewReasons, 5)) &&
+        (!('reviewReasons' in data) || isBoundedStringList5(data.reviewReasons, 240)) &&
         (!('reviewExplanation' in data) || isValidShortString(data.reviewExplanation, 0, 500)) &&
-        (!('immediateActions' in data) || isBoundedStringList(data.immediateActions, 6)) &&
+        (!('immediateActions' in data) || isBoundedStringList6(data.immediateActions, 240)) &&
         isValidShortString(data.resolutionReason, 0, 500) &&
         (!('resolutionFeedback' in data) || isValidShortString(data.resolutionFeedback, 0, 1000)) &&
         (!('resolvedBy' in data) || isValidShortString(data.resolvedBy, 1, 120)) &&
@@ -119,6 +170,8 @@ service cloud.firestore {
         (!('spamReason' in data) || isValidShortString(data.spamReason, 0, 300)) &&
         (!('isGibberish' in data) || data.isGibberish is bool) &&
         (!('source' in data) || data.source in ['gemini', 'heuristic_fallback']) &&
+        (!('mediaAttachments' in data) || isBoundedMediaList(data.mediaAttachments)) &&
+        (!('isSampleData' in data) || data.isSampleData is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -135,22 +188,6 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidIncidentTracking(data) {
-      return data.keys().hasAll([
-          'incidentId', 'ownerId', 'trackingCodeHash', 'trackingCodeSalt', 'createdAt'
-        ]) &&
-        data.keys().hasOnly([
-          'incidentId', 'ownerId', 'trackingCodeHash', 'trackingCodeSalt', 'createdAt'
-        ]) &&
-        isValidId(data.incidentId) &&
-        isValidId(data.ownerId) &&
-        data.trackingCodeHash is string &&
-        data.trackingCodeHash.matches('^[a-f0-9]{64}$') &&
-        data.trackingCodeSalt is string &&
-        data.trackingCodeSalt.matches('^[a-f0-9]{32}$') &&
-        data.createdAt is timestamp;
-    }
-
     function isValidReviewItem(data) {
       return data.keys().hasAll([
           'incidentId', 'ownerId', 'status', 'priority', 'incidentType',
@@ -165,13 +202,13 @@ service cloud.firestore {
         ]) &&
         isValidId(data.incidentId) &&
         isValidId(data.ownerId) &&
-        data.status in ['pending', 'in_review', 'completed', 'escalated'] &&
+        data.status in ['pending', 'in_review', 'awaiting_info', 'completed', 'escalated'] &&
         data.priority in ['urgent', 'high', 'medium', 'low'] &&
         isValidShortString(data.incidentType, 1, 40) &&
         isValidShortString(data.location, 1, 160) &&
         isValidShortString(data.descriptionSummary, 1, 500) &&
         isValidShortString(data.explanation, 1, 500) &&
-        isBoundedStringList(data.reasons, 5) &&
+        isBoundedStringList5(data.reasons, 240) &&
         (!('reviewerId' in data) || isValidShortString(data.reviewerId, 1, 120)) &&
         (!('reviewerUid' in data) || isValidId(data.reviewerUid)) &&
         (!('decision' in data) || data.decision in ['approve', 'escalate', 'request_info']) &&
@@ -197,13 +234,13 @@ service cloud.firestore {
         isValidShortString(data.status, 1, 40) &&
         isValidShortString(data.details, 1, 400) &&
         data.automated is bool &&
-        isBoundedStringList(data.policiesChecked, 6) &&
+        isBoundedStringList6(data.policiesChecked, 240) &&
         data.createdAt is timestamp;
     }
 
     // --- Collection Rules ---
 
-    // Legacy admin collection locked closed (admin access is enforced via single verified email)
+    // Legacy admin collection locked closed (admin access is enforced via verified email + custom claim)
     match /admins/{userId} {
       allow read, write: if false;
     }
@@ -273,9 +310,17 @@ service cloud.firestore {
         isValidIncident(incoming()) &&
         incoming().incidentId == incidentId &&
         incoming().ownerId == request.auth.uid &&
-        incoming().status in ['unresolved', 'resolved'] &&
+        incoming().status == 'unresolved' &&
         !('resolvedBy' in incoming()) &&
         !('resolvedAt' in incoming()) &&
+        !('resolutionFeedback' in incoming()) &&
+        !('spamReason' in incoming()) &&
+        !('isGibberish' in incoming()) &&
+        (!('isSampleData' in incoming()) || isAdmin()) &&
+        (
+          (!(incoming().severity in ['high', 'critical']) && incoming().incidentType != 'harassment') ||
+          existsAfter(/databases/$(database)/documents/reviewQueue/$(incidentId))
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() &&
@@ -286,7 +331,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         isAdmin() && (
-          // Action: Resolve incident
+          // Action: Resolve incident (cannot resolve spam directly)
           (
             existing().status != 'spam' &&
             incoming().status == 'resolved' &&
@@ -294,12 +339,12 @@ service cloud.firestore {
               'status', 'resolutionFeedback', 'resolvedBy', 'resolvedAt', 'resolutionReason', 'updatedAt'
             ])
           ) ||
-          // Action: Reopen incident
+          // Action: Reopen incident (from resolved or spam)
           (
-            existing().status == 'resolved' &&
+            existing().status in ['resolved', 'spam'] &&
             incoming().status == 'unresolved' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'resolvedBy', 'resolvedAt', 'resolutionFeedback', 'resolutionReason', 'updatedAt'
+              'status', 'resolvedBy', 'resolvedAt', 'resolutionFeedback', 'resolutionReason', 'spamReason', 'isGibberish', 'updatedAt'
             ])
           ) ||
           // Action: Mark as spam
@@ -341,20 +386,13 @@ service cloud.firestore {
       }
     }
 
-    // Write-only tracking secret hashes (zero client reads, updates, or deletes).
-    // Verified exclusively by a trusted backend service with Admin SDK access.
+    // Cross-device tracking is disabled without a trusted Admin SDK backend.
+    // Lock collection closed so no client can write or read unusable tracking hashes.
     match /incidentTracking/{incidentId} {
-      allow read, update, delete: if false;
-      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
-        isValidId(incidentId) &&
-        isValidIncidentTracking(incoming()) &&
-        incoming().incidentId == incidentId &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid;
+      allow read, write: if false;
     }
 
-    // Human Review Queue (linked to existing incident)
+    // Human Review Queue (linked to incident owned by the same user on create)
     match /reviewQueue/{incidentId} {
       allow get: if isValidId(incidentId) && (
         isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid)
@@ -370,7 +408,7 @@ service cloud.firestore {
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/incidents/$(incidentId));
+        getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid;
       allow update: if isVerifiedUser() &&
         isValidId(incidentId) &&
         isValidReviewItem(incoming()) &&
@@ -379,19 +417,19 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         isAdmin() && (
-          // Action: Start review
+          // Action: Start or resume review
           (
-            existing().status == 'pending' &&
-            incoming().status == 'in_review' &&
+            existing().status in ['pending', 'awaiting_info', 'escalated', 'completed'] &&
+            incoming().status in ['in_review', 'pending'] &&
             incoming().reviewerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'reviewerId', 'reviewerUid', 'updatedAt'
+              'status', 'reviewerId', 'reviewerUid', 'notes', 'updatedAt'
             ])
           ) ||
-          // Action: Complete / Escalate review
+          // Action: Complete, escalate, or keep open awaiting_info
           (
-            existing().status in ['pending', 'in_review'] &&
-            incoming().status in ['completed', 'escalated'] &&
+            existing().status in ['pending', 'in_review', 'awaiting_info', 'escalated'] &&
+            incoming().status in ['completed', 'escalated', 'awaiting_info'] &&
             incoming().reviewerUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'reviewerId', 'reviewerUid', 'decision', 'notes', 'updatedAt'
@@ -401,7 +439,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(incidentId) && isAdmin();
     }
 
-    // Append-only Compliance Audit Logs
+    // Append-only Audit Logs
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && (
         isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid)
@@ -409,12 +447,23 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isSignedIn() && resource.data.ownerId == request.auth.uid
       );
-      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
-        isValidId(logId) &&
-        isValidAuditLog(incoming()) &&
-        incoming().logId == logId &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().createdAt == request.time;
+      allow create: if (
+          isAdmin() &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming()) &&
+          incoming().logId == logId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time
+        ) || (
+          (isVerifiedUser() || isAnonymousUser()) &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming()) &&
+          incoming().logId == logId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().action == 'Incident Processed' &&
+          incoming().createdAt == request.time &&
+          getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.ownerId == request.auth.uid
+        );
       allow update, delete: if false;
     }
   }
