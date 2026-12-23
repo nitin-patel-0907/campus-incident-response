@@ -49,6 +49,9 @@ export default defineConfig(({ mode }) => ({
     },
   },
   build: {
+    outDir: "dist/client",
+    emptyOutDir: true,
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks(id) {

@@ -1,14 +1,27 @@
-# Node / Vite
+# Node / Vite / Build artifacts
 node_modules/
 dist/
+build/
+coverage/
 *.tsbuildinfo
 
-# Environment & Local Firebase Config
+# Environment & Local Firebase / Credentials
 .env
 .env.local
 .env.*.local
 *.local
 firebase-applet-config.json
+*.pem
+*service-account*.json
+*serviceAccount*.json
+firebase-adminsdk*.json
+
+# Firebase CLI / Emulator artifacts
+.firebase/
+firebase-debug.log
+firestore-debug.log
+emulator-ui-debug.log
+ui-debug.log
 
 # IDE / OS
 .vscode/
@@ -19,7 +32,7 @@ firebase-applet-config.json
 .DS_Store
 Thumbs.db
 
-# Logs & Artifacts
+# Logs & Deploy Artifacts
 *.log
 *.pid
 *.seed

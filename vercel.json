@@ -1,7 +1,8 @@
 {
+  "outputDirectory": "dist/client",
   "rewrites": [
     {
-      "source": "/((?!assets/|api/|favicon\\.svg|og-image\\.svg).*)",
+      "source": "/((?!assets/|api/|favicon\\.ico|favicon\\.svg|og-image\\.svg).*)",
       "destination": "/index.html"
     }
   ]
