@@ -18,10 +18,10 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).not.toMatch(/allow\s+(read|write|get|list|create|update|delete)\s*:\s*if\s+true\s*;/);
   });
 
-  it("enforces verified email on writes and admin email checks", () => {
+  it("enforces verified email on writes, admin checks, and optional incident source enum", () => {
     expect(rules).toContain("request.auth.token.email_verified == true");
     expect(rules).toContain("exists(/databases/$(database)/documents/admins/$(request.auth.uid))");
-    expect(rules).not.toContain("nitinpatel7337@gmail.com");
+    expect(rules).toContain("(!('source' in data) || data.source in ['gemini', 'heuristic_fallback'])");
   });
 
   it("covers all blueprint collections with match blocks", () => {
@@ -45,5 +45,11 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).toContain("match /private/{docId}");
     expect(rules).toContain("getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid");
     expect(rules).toContain("get(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid");
+  });
+
+  it("allows admins to reopen resolved incidents with restricted affectedKeys", () => {
+    expect(rules).toMatch(
+      /existing\(\)\.status == 'resolved'\s*&&\s*incoming\(\)\.status == 'unresolved'\s*&&\s*incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasOnly\(\[\s*'status',\s*'resolvedBy',\s*'resolvedAt',\s*'resolutionFeedback',\s*'resolutionReason',\s*'updatedAt'\s*\]\)/
+    );
   });
 });

@@ -2,6 +2,7 @@ import { User } from "firebase/auth";
 import {
   Timestamp,
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -12,7 +13,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "@/lib/firebase";
+import { auth, db, handleFirestoreError, OperationType } from "@/lib/firebase";
 import {
   ALLOWED_ROLES,
   AnalyzedIncidentPayload,
@@ -378,6 +379,44 @@ export async function resolveIncidentInFirestore(params: {
       details: clampStr(`Resolved by ${params.resolvedBy}: ${cleanFeedback}`, BLUEPRINT_LIMITS.actionDetailsMax),
       automated: false,
       policiesChecked: ["Administrative Sign-off", "Closure Protocol"],
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `incidents/${params.incidentId}`);
+  }
+}
+
+export async function reopenIncidentInFirestore(params: {
+  incidentId: string;
+  reopenedBy: string;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid || "";
+  const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const reason = clampStr(
+    `Reopened by ${params.reopenedBy} for further review.`,
+    BLUEPRINT_LIMITS.resolutionReasonMax
+  );
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, "incidents", params.incidentId), {
+      status: "unresolved",
+      resolvedBy: deleteField(),
+      resolvedAt: deleteField(),
+      resolutionFeedback: "",
+      resolutionReason: reason,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, "auditLogs", logId), {
+      logId,
+      ownerId: uid,
+      incidentId: params.incidentId,
+      action: "Reopened",
+      complianceStatus: "Reopened",
+      status: "unresolved",
+      details: clampStr(reason, BLUEPRINT_LIMITS.actionDetailsMax),
+      automated: false,
+      policiesChecked: ["Administrative Sign-off", "Reopen Protocol"],
       createdAt: serverTimestamp(),
     });
     await batch.commit();

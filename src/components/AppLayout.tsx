@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
+  Shield,
   ShieldCheck,
   LayoutDashboard,
   FilePlus2,
@@ -49,9 +50,12 @@ export function AppLayout() {
     useAuth();
   const location = useLocation();
 
-  const currentNav = NAV_ITEMS.find((item) =>
-    item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
-  );
+  const currentNav =
+    location.pathname.startsWith("/admin")
+      ? { label: "Admin Panel" }
+      : NAV_ITEMS.find((item) =>
+          item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
+        );
 
   const toggleTheme = () => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
@@ -161,6 +165,22 @@ export function AppLayout() {
               </NavLink>
             );
           })}
+          {isAdmin && (
+            <NavLink
+              to="/admin"
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
+                  isActive
+                    ? "bg-sidebar-accent text-white border border-sidebar-border"
+                    : "text-slate-300 hover:bg-sidebar-accent/60 hover:text-white border border-transparent"
+                )
+              }
+            >
+              <Shield className="h-4 w-4 shrink-0" />
+              <span className="truncate">Admin Panel</span>
+            </NavLink>
+          )}
         </nav>
 
         <Separator className="bg-sidebar-border" />
@@ -232,6 +252,23 @@ export function AppLayout() {
                   </NavLink>
                 );
               })}
+              {isAdmin && (
+                <NavLink
+                  to="/admin"
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) =>
+                    cn(
+                      "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
+                      isActive
+                        ? "bg-sidebar-accent text-white"
+                        : "text-slate-300 hover:bg-sidebar-accent/60 hover:text-white"
+                    )
+                  }
+                >
+                  <Shield className="h-4 w-4 shrink-0" />
+                  <span>Admin Panel</span>
+                </NavLink>
+              )}
             </nav>
             <Separator className="bg-sidebar-border" />
             <div className="p-4">

@@ -9,6 +9,7 @@ const ReportIncidentPage = lazy(() => import("@/pages/ReportIncidentPage"));
 const IncidentHistoryPage = lazy(() => import("@/pages/IncidentHistoryPage"));
 const HumanReviewPage = lazy(() => import("@/pages/HumanReviewPage"));
 const InsightsPage = lazy(() => import("@/pages/InsightsPage"));
+const AdminPanelPage = lazy(() => import("@/pages/AdminPanelPage"));
 
 function RouteFallback() {
   return (
@@ -39,6 +40,7 @@ export default function App() {
               <Route path="/history" element={<IncidentHistoryPage />} />
               <Route path="/review" element={<HumanReviewPage />} />
               <Route path="/insights" element={<InsightsPage />} />
+              <Route path="/admin" element={<AdminPanelPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

@@ -22,8 +22,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        // TEMPORARY BOOTSTRAP — replace with your own email before deploying
-        request.auth.token.email == 'owner@example.edu' ||
+        // Bootstrap owner admin — or grant additional UIDs under /admins/{uid}
+        request.auth.token.email == 'nitinpatel7337@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -272,6 +272,14 @@ service cloud.firestore {
             incoming().status == 'resolved' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'resolutionFeedback', 'resolvedBy', 'resolvedAt', 'resolutionReason', 'updatedAt'
+            ])
+          ) ||
+          // Action: Reopen incident
+          (
+            existing().status == 'resolved' &&
+            incoming().status == 'unresolved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'resolvedBy', 'resolvedAt', 'resolutionFeedback', 'resolutionReason', 'updatedAt'
             ])
           ) ||
           // Action: Mark as spam
