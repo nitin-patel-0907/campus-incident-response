@@ -6,6 +6,7 @@ import {
   inMemoryPersistence,
   initializeAuth,
   onAuthStateChanged,
+  sendEmailVerification,
   signInAnonymously,
   signInWithEmailAndPassword,
   signOut,
@@ -74,6 +75,8 @@ interface AuthContextValue {
   authReady: boolean;
   isAdmin: boolean;
   signingIn: boolean;
+  sendingVerificationEmail: boolean;
+  authNeedsVerification: boolean;
   retryingSession: boolean;
   authError: string | null;
   sessionError: string | null;
@@ -83,6 +86,7 @@ interface AuthContextValue {
   closeAdminDialog: () => void;
   clearAuthError: () => void;
   signInAdminWithEmail: (email: string, password: string) => Promise<void>;
+  sendAdminVerificationEmail: (email: string, password: string) => Promise<void>;
   endGuestSession: () => Promise<void>;
   signOutUser: () => Promise<void>;
   retryAnonymousSession: () => Promise<void>;
@@ -95,6 +99,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [isAdmin, setIsAdmin] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [sendingVerificationEmail, setSendingVerificationEmail] = useState(false);
+  const [authNeedsVerification, setAuthNeedsVerification] = useState(false);
   const [retryingSession, setRetryingSession] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -173,16 +179,19 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const openAdminDialog = useCallback(() => {
     setAuthError(null);
+    setAuthNeedsVerification(false);
     setAdminDialogOpen(true);
   }, []);
 
   const closeAdminDialog = useCallback(() => {
     setAdminDialogOpen(false);
     setAuthError(null);
+    setAuthNeedsVerification(false);
   }, []);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
+    setAuthNeedsVerification(false);
   }, []);
 
   const retryAnonymousSession = useCallback(async () => {
@@ -257,6 +266,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     setSigningIn(true);
     setAuthError(null);
+    setAuthNeedsVerification(false);
 
     let verifierAuth: ReturnType<typeof getSecondaryVerifierAuth> | null = null;
 
@@ -272,8 +282,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
       if (!verifierCred.user.emailVerified) {
         await signOut(verifierAuth).catch(() => undefined);
+        setAuthNeedsVerification(true);
         throw new Error(
-          "This administrator email is not verified yet. Verify it in Firebase Authentication first."
+          "This administrator email is not verified yet. Click 'Send Verification Email' below, open the link in your inbox, then sign in again."
         );
       }
 
@@ -319,6 +330,47 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // Sends a Firebase email verification link using the secondary in-memory verifier
+  // so manually added admin accounts can verify their email without touching the visitor session.
+  const sendAdminVerificationEmail = async (emailRaw: string, password: string) => {
+    const email = emailRaw.trim().toLowerCase();
+    if (!email || !password) {
+      const msg = "Enter the administrator email and password first.";
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    setSendingVerificationEmail(true);
+    let verifierAuth: ReturnType<typeof getSecondaryVerifierAuth> | null = null;
+
+    try {
+      verifierAuth = getSecondaryVerifierAuth();
+      const verifierCred = await signInWithEmailAndPassword(verifierAuth, email, password);
+      const candidateEmail = (verifierCred.user.email || "").trim().toLowerCase();
+      if (candidateEmail !== AUTHORIZED_ADMIN_EMAIL) {
+        await signOut(verifierAuth).catch(() => undefined);
+        throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
+      }
+      if (verifierCred.user.emailVerified) {
+        await signOut(verifierAuth).catch(() => undefined);
+        setAuthNeedsVerification(false);
+        setAuthError(null);
+        return;
+      }
+      await sendEmailVerification(verifierCred.user);
+      await signOut(verifierAuth).catch(() => undefined);
+    } catch (err) {
+      if (verifierAuth) {
+        await signOut(verifierAuth).catch(() => undefined);
+      }
+      const msg = formatAdminSignInError(err);
+      setAuthError(msg);
+      throw new Error(msg);
+    } finally {
+      setSendingVerificationEmail(false);
+    }
+  };
+
   // Clears the current guest session and initializes a fresh anonymous UID (for shared devices).
   const endGuestSession = async () => {
     setAuthError(null);
@@ -355,6 +407,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         authReady,
         isAdmin,
         signingIn,
+        sendingVerificationEmail,
+        authNeedsVerification,
         retryingSession,
         authError,
         sessionError,
@@ -364,6 +418,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         closeAdminDialog,
         clearAuthError,
         signInAdminWithEmail,
+        sendAdminVerificationEmail,
         endGuestSession,
         signOutUser,
         retryAnonymousSession,

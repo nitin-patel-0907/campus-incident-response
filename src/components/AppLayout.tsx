@@ -30,6 +30,7 @@ import {
   RefreshCw,
   Volume2,
   VolumeX,
+  Mail,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
@@ -103,6 +104,8 @@ export function AppLayout() {
     authReady,
     isAdmin,
     signingIn,
+    sendingVerificationEmail,
+    authNeedsVerification,
     retryingSession,
     authError,
     sessionShortError,
@@ -111,6 +114,7 @@ export function AppLayout() {
     closeAdminDialog,
     clearAuthError,
     signInAdminWithEmail,
+    sendAdminVerificationEmail,
     endGuestSession,
     signOutUser,
     retryAnonymousSession,
@@ -272,6 +276,17 @@ export function AppLayout() {
       toast.success("Administrator access verified.");
     } catch {
       // Inline error alert inside dialog displays the exact verification diagnostic.
+    }
+  };
+
+  const handleSendAdminVerification = async () => {
+    try {
+      await sendAdminVerificationEmail(adminEmail, adminPassword);
+      toast.success(
+        "Verification email sent. Check your inbox (and spam folder), open the link, then sign in again."
+      );
+    } catch {
+      // Inline error alert displays any error cleanly.
     }
   };
 
@@ -906,9 +921,28 @@ export function AppLayout() {
             {authError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-lg border border-destructive/30 bg-destructive/8 text-destructive text-xs leading-relaxed"
+                className="p-3.5 rounded-lg border border-destructive/30 bg-destructive/8 text-destructive text-xs leading-relaxed space-y-2.5"
               >
-                {authError}
+                <p>{authError}</p>
+                {authNeedsVerification && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={sendingVerificationEmail || signingIn}
+                    onClick={() => void handleSendAdminVerification()}
+                    className="w-full min-h-[40px] sm:min-h-[34px] border-destructive/35 bg-card text-foreground hover:bg-muted"
+                  >
+                    {sendingVerificationEmail ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5 text-primary" />
+                    )}
+                    {sendingVerificationEmail
+                      ? "Sending verification email..."
+                      : "Send Verification Email"}
+                  </Button>
+                )}
               </div>
             )}
 
