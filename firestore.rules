@@ -16,16 +16,21 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAnonymousUser() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    // Single authorized campus safety administrator:
+    // requires verified email + exact email match + server-issued admin custom claim.
     function isAdmin() {
-      return isVerifiedUser() && (
-        // Bootstrap owner admins — or grant additional UIDs under /admins/{uid}
-        request.auth.token.email in ['nitinpatel7337@gmail.com', 'nkp.main8946@gmail.com'] ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isVerifiedUser() &&
+        request.auth.token.email == 'nkp.main8946@gmail.com' &&
+        request.auth.token.admin == true;
     }
 
     function incoming() {
@@ -125,9 +130,25 @@ service cloud.firestore {
         isValidId(data.ownerId) &&
         isValidShortString(data.reporterName, 1, 120) &&
         (!('universityId' in data) || isValidShortString(data.universityId, 0, 64)) &&
-        data.reporterRole in ['student', 'faculty', 'staff', 'visitor'] &&
+        data.reporterRole in ['student', 'faculty', 'staff', 'other', 'visitor'] &&
         (!('contact' in data) || isValidShortString(data.contact, 0, 120)) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidIncidentTracking(data) {
+      return data.keys().hasAll([
+          'incidentId', 'ownerId', 'trackingCodeHash', 'trackingCodeSalt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'incidentId', 'ownerId', 'trackingCodeHash', 'trackingCodeSalt', 'createdAt'
+        ]) &&
+        isValidId(data.incidentId) &&
+        isValidId(data.ownerId) &&
+        data.trackingCodeHash is string &&
+        data.trackingCodeHash.matches('^[a-f0-9]{64}$') &&
+        data.trackingCodeSalt is string &&
+        data.trackingCodeSalt.matches('^[a-f0-9]{32}$') &&
+        data.createdAt is timestamp;
     }
 
     function isValidReviewItem(data) {
@@ -182,10 +203,9 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // Read-only admin membership docs (managed outside client SDK)
+    // Legacy admin collection locked closed (admin access is enforced via single verified email)
     match /admins/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list, create, update, delete: if false;
+      allow read, write: if false;
     }
 
     // Connectivity probe doc
@@ -248,7 +268,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isSignedIn() && resource.data.ownerId == request.auth.uid
       );
-      allow create: if isVerifiedUser() &&
+      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
         isValidId(incidentId) &&
         isValidIncident(incoming()) &&
         incoming().incidentId == incidentId &&
@@ -309,7 +329,7 @@ service cloud.firestore {
         allow list: if isAdmin() || (
           isSignedIn() && resource.data.ownerId == request.auth.uid
         );
-        allow create: if isVerifiedUser() &&
+        allow create: if (isVerifiedUser() || isAnonymousUser()) &&
           isValidId(incidentId) &&
           isValidId(docId) &&
           isValidIncidentReporterPrivate(incoming()) &&
@@ -321,6 +341,19 @@ service cloud.firestore {
       }
     }
 
+    // Write-only tracking secret hashes (zero client reads, updates, or deletes).
+    // Verified exclusively by a trusted backend service with Admin SDK access.
+    match /incidentTracking/{incidentId} {
+      allow read, update, delete: if false;
+      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
+        isValidId(incidentId) &&
+        isValidIncidentTracking(incoming()) &&
+        incoming().incidentId == incidentId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid;
+    }
+
     // Human Review Queue (linked to existing incident)
     match /reviewQueue/{incidentId} {
       allow get: if isValidId(incidentId) && (
@@ -329,7 +362,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isSignedIn() && resource.data.ownerId == request.auth.uid
       );
-      allow create: if isVerifiedUser() &&
+      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
         isValidId(incidentId) &&
         isValidReviewItem(incoming()) &&
         incoming().incidentId == incidentId &&
@@ -376,7 +409,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isSignedIn() && resource.data.ownerId == request.auth.uid
       );
-      allow create: if isVerifiedUser() &&
+      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
         isValidId(logId) &&
         isValidAuditLog(incoming()) &&
         incoming().logId == logId &&

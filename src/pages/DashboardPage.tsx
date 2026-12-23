@@ -13,6 +13,9 @@ import {
   Activity,
   Database,
   MapPin,
+  PhoneCall,
+  History,
+  FileText,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -78,7 +81,7 @@ export default function DashboardPage() {
   });
 
   const handleSeedSamples = async () => {
-    if (!user?.uid) return;
+    if (!user?.uid || !isAdmin) return;
     setSeeding(true);
     try {
       const count = await seedSampleIncidentsToFirestore(user.uid);
@@ -94,11 +97,229 @@ export default function DashboardPage() {
     }
   };
 
-  if (isLoading) return <DashboardSkeleton cards={5} />;
-  if (error || !data) {
+  if (user?.uid && isLoading) {
+    return <DashboardSkeleton cards={isAdmin ? 5 : 3} />;
+  }
+
+  if (user?.uid && error) {
     return (
       <ErrorState
-        message={error instanceof Error ? error.message : "Dashboard analytics unavailable."}
+        message={error instanceof Error ? error.message : "Command center data unavailable."}
+        onRetry={() => refetch()}
+      />
+    );
+  }
+
+  // Public visitor Command Center — emergency-first, zero login required, strictly scoped to visitor's own reports
+  if (!isAdmin) {
+    const myReports = data?.recent_incidents || [];
+    const myTotal = data?.stats.total_incidents ?? 0;
+    const myOpen = data?.stats.in_progress ?? 0;
+    const myResolved = data?.stats.resolved ?? 0;
+
+    return (
+      <div className="space-y-6">
+        {/* Hero Overview with prominent Report Incident action */}
+        <PageCard className="p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-2.5 max-w-2xl">
+            <div className="text-xs font-medium text-primary">
+              Campus Safety Command Center
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+              Report campus safety concerns immediately—no sign-in required.
+            </h2>
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Submit an identified or anonymous report in seconds, receive guidance right away, and track progress on your submitted reports from this browser session.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+            <Button asChild size="lg">
+              <Link to="/report">
+                <FilePlus2 className="h-4 w-4" />
+                Report Incident
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="lg">
+              <Link to="/history">
+                <History className="h-4 w-4" />
+                My Submitted Reports
+              </Link>
+            </Button>
+          </div>
+        </PageCard>
+
+        {/* Calm, accessible emergency guidance (no fabricated numbers) */}
+        <PageCard className="p-5 sm:p-6 border-[#A6322B]/30 bg-[#A6322B]/6 dark:bg-[#A6322B]/14">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+            <div className="h-10 w-10 rounded-lg bg-[#A6322B]/14 border border-[#A6322B]/25 flex items-center justify-center text-[#8F2822] dark:text-[#F09A94] shrink-0">
+              <PhoneCall className="h-5 w-5" />
+            </div>
+            <div className="space-y-1.5 flex-1">
+              <h3 className="text-sm font-semibold text-[#8F2822] dark:text-[#F09A94]">
+                Emergency Guidance
+              </h3>
+              <p className="text-xs sm:text-sm text-foreground/85 leading-relaxed">
+                If this is a life-threatening emergency, active threat, or urgent medical situation, move to a safe location and contact your local emergency services or campus safety desk first. This online portal is designed for incident documentation, triage, and follow-up.
+              </p>
+            </div>
+          </div>
+        </PageCard>
+
+        {/* Visitor's own report counts */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <PageCard className="p-5 flex items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">My Submitted Reports</div>
+              <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground mt-1">
+                {myTotal}
+              </div>
+              <div className="text-xs text-muted-foreground mt-1">From this browser session</div>
+            </div>
+            <div className="p-2 rounded-lg border bg-beige border-border text-foreground shrink-0">
+              <Activity className="h-4 w-4" />
+            </div>
+          </PageCard>
+
+          <PageCard className="p-5 flex items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">Unresolved</div>
+              <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground mt-1">
+                {myOpen}
+              </div>
+              <div className="text-xs text-muted-foreground mt-1">
+                {myOpen > 0 ? "Awaiting safety review" : "No open reports"}
+              </div>
+            </div>
+            <div className="p-2 rounded-lg border text-[#8C5B12] dark:text-[#F2C882] bg-[#B87A1E]/12 border-[#B87A1E]/25 shrink-0">
+              <Clock className="h-4 w-4" />
+            </div>
+          </PageCard>
+
+          <PageCard className="p-5 flex items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-muted-foreground">Resolved</div>
+              <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground mt-1">
+                {myResolved}
+              </div>
+              <div className="text-xs text-muted-foreground mt-1">Closed or completed</div>
+            </div>
+            <div className="p-2 rounded-lg border text-[#3A5D46] dark:text-[#B4D8BF] bg-[#4F7A5D]/12 border-[#4F7A5D]/25 shrink-0">
+              <CheckCircle2 className="h-4 w-4" />
+            </div>
+          </PageCard>
+        </div>
+
+        {/* Visitor's own recent reports */}
+        <PageCard className="overflow-hidden">
+          <div className="px-5 py-4 border-b border-border flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-foreground">
+                Your Recent Reports
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Only reports submitted from your current session are visible here.
+              </p>
+            </div>
+            <Link
+              to="/history"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
+            >
+              View History
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          <div className="divide-y divide-border">
+            {myReports.slice(0, 5).map((inc) => (
+              <Link
+                key={inc.id}
+                to="/history"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 hover:bg-muted/40 transition-colors"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-foreground">
+                      {formatLabel(inc.incident_type)}
+                    </span>
+                    <StatusBadge
+                      label={formatLabel(inc.severity)}
+                      className={severityBadgeClass(inc.severity)}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3 w-3 shrink-0" />
+                      {inc.location}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{inc.id}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{formatShortDate(inc.created_at)}</span>
+                  </div>
+                </div>
+                <div className="shrink-0">
+                  <StatusBadge
+                    label={formatLabel(inc.status)}
+                    className={statusBadgeClass(inc.status)}
+                  />
+                </div>
+              </Link>
+            ))}
+
+            {myReports.length === 0 && (
+              <div className="px-6 py-12 text-center space-y-3">
+                <FileText className="h-9 w-9 mx-auto text-muted-foreground/50" />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-foreground">
+                    No reports submitted yet
+                  </p>
+                  <p className="text-xs text-muted-foreground max-w-sm mx-auto leading-relaxed">
+                    When you submit a campus safety report, it will appear here so you can check its progress and reference number.
+                  </p>
+                </div>
+                <Button asChild size="sm">
+                  <Link to="/report">
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    Submit a Report
+                  </Link>
+                </Button>
+              </div>
+            )}
+          </div>
+        </PageCard>
+
+        {/* How reporting works */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <PageCard className="p-5 space-y-1.5">
+            <div className="font-mono text-xs font-semibold text-primary">01</div>
+            <h4 className="text-sm font-semibold text-foreground">Submit Quickly</h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Share what happened and where. Identified reporting is the default so staff can follow up, with anonymous reporting always available.
+            </p>
+          </PageCard>
+          <PageCard className="p-5 space-y-1.5">
+            <div className="font-mono text-xs font-semibold text-primary">02</div>
+            <h4 className="text-sm font-semibold text-foreground">Private Identity Storage</h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              If you share your name or contact details, they are isolated in a protected private record accessible only to you and the authorized administrator.
+            </p>
+          </PageCard>
+          <PageCard className="p-5 space-y-1.5">
+            <div className="font-mono text-xs font-semibold text-primary">03</div>
+            <h4 className="text-sm font-semibold text-foreground">Track Your Status</h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Return to Incident History in this browser to inspect your report timeline, recommended steps, and resolution updates.
+            </p>
+          </PageCard>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <ErrorState
+        message="Dashboard analytics unavailable."
         onRetry={() => refetch()}
       />
     );
@@ -118,7 +339,6 @@ export default function DashboardPage() {
     incidents: Number(distributions?.severity?.[sev] || 0),
   }));
 
-  // Prioritize active & critical incidents first
   const activePriority = [...recent_incidents]
     .filter((inc) => inc.status === "unresolved" || inc.status === "in_progress")
     .sort((a, b) => {
@@ -178,16 +398,13 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header & Contextual Actions */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
             Campus Safety Command Center
           </h2>
           <p className="text-sm text-muted-foreground">
-            {isAdmin
-              ? "Live overview of active campus incidents, triage priority, and resolution status."
-              : "Overview of your submitted reports, active status, and campus safety analytics."}
+            Live overview of active campus incidents, triage priority, and resolution status.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -252,10 +469,10 @@ export default function DashboardPage() {
               </p>
             </div>
             <Link
-              to={isAdmin ? "/admin" : "/history"}
+              to="/admin"
               className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline whitespace-nowrap shrink-0"
             >
-              {isAdmin ? "Manage Queue" : "Track All"}
+              Manage Queue
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
@@ -264,7 +481,7 @@ export default function DashboardPage() {
             {activePriority.slice(0, 5).map((inc) => (
               <Link
                 key={inc.id}
-                to={isAdmin ? "/admin" : "/history"}
+                to="/admin"
                 className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 hover:bg-muted/40 transition-colors"
               >
                 <div className="min-w-0 space-y-1">
@@ -576,7 +793,6 @@ export default function DashboardPage() {
           </Link>
         </div>
 
-        {/* Desktop Table */}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -631,7 +847,6 @@ export default function DashboardPage() {
           </table>
         </div>
 
-        {/* Mobile Cards */}
         <div className="md:hidden divide-y divide-border">
           {recent_incidents.slice(0, 6).map((inc) => (
             <div key={inc.id} className="p-4 space-y-2">

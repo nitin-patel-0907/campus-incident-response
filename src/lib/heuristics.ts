@@ -35,7 +35,7 @@ export const ALLOWED_INCIDENT_TYPES = [
 
 export const ALLOWED_SEVERITIES = ["low", "medium", "high", "critical"] as const;
 export const ALLOWED_PRIORITIES = ["low", "medium", "high", "critical", "urgent"] as const;
-export const ALLOWED_ROLES = ["student", "faculty", "staff", "visitor"] as const;
+export const ALLOWED_ROLES = ["student", "faculty", "staff", "other", "visitor"] as const;
 export const ALLOWED_CLASSIFICATION_SOURCES = ["gemini", "heuristic_fallback"] as const;
 
 export type IncidentType = (typeof ALLOWED_INCIDENT_TYPES)[number];

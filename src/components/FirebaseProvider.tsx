@@ -1,39 +1,72 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { getApps, initializeApp } from "firebase/app";
 import {
   User,
+  getIdTokenResult,
+  inMemoryPersistence,
+  initializeAuth,
   onAuthStateChanged,
-  signInWithPopup,
+  signInAnonymously,
+  signInWithEmailAndPassword,
   signOut,
 } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
 import { AlertTriangle } from "lucide-react";
 import {
-  BOOTSTRAPPED_ADMIN_EMAILS,
+  AUTHORIZED_ADMIN_EMAIL,
   auth,
-  db,
-  googleProvider,
+  firebaseConfig,
   isFirebaseConfigured,
   missingFirebaseEnvVars,
 } from "@/lib/firebase";
 import { ensureUserProfile } from "@/lib/firestoreStore";
+import {
+  formatAdminSignInError,
+  formatAnonymousAuthError,
+  getFirebaseErrorCode,
+} from "@/lib/authErrors";
+
+const ADMIN_VERIFIER_APP_NAME = "admin-auth-verifier";
 
 export const ADMIN_ACCESS_DENIED_MESSAGE =
-  "This Google account is not registered as a campus safety administrator. Sign in as a user instead, or contact the system owner.";
+  "Access denied. This account is not the authorized administrator.";
 
-// eslint-disable-next-line react-refresh/only-export-components
-export async function resolveIsAdminForUser(targetUser: User): Promise<boolean> {
-  let adminFlag =
-    targetUser.emailVerified &&
-    BOOTSTRAPPED_ADMIN_EMAILS.includes((targetUser.email || "").toLowerCase());
+let secondaryVerifierAuthInstance: ReturnType<typeof initializeAuth> | null = null;
 
-  if (!adminFlag && targetUser.emailVerified) {
-    const adminSnap = await getDoc(doc(db, "admins", targetUser.uid)).catch(() => null);
-    if (adminSnap?.exists()) {
-      adminFlag = true;
-    }
+function getSecondaryVerifierAuth() {
+  if (secondaryVerifierAuthInstance) {
+    return secondaryVerifierAuthInstance;
   }
+  const existing = getApps().find((a) => a.name === ADMIN_VERIFIER_APP_NAME);
+  const secondaryApp = existing || initializeApp(firebaseConfig, ADMIN_VERIFIER_APP_NAME);
+  secondaryVerifierAuthInstance = initializeAuth(secondaryApp, {
+    persistence: inMemoryPersistence,
+  });
+  return secondaryVerifierAuthInstance;
+}
 
-  return adminFlag;
+// Strict 3-factor admin verification matching firestore.rules isAdmin():
+// 1. Non-anonymous & verified email
+// 2. Exact match against the single authorized admin email
+// 3. Server-issued custom claim { admin: true }
+// eslint-disable-next-line react-refresh/only-export-components
+export async function resolveIsAdminForUser(
+  targetUser: User,
+  forceRefresh = false
+): Promise<boolean> {
+  if (targetUser.isAnonymous || !targetUser.emailVerified) {
+    return false;
+  }
+  const email = (targetUser.email || "").trim().toLowerCase();
+  if (email !== AUTHORIZED_ADMIN_EMAIL) {
+    return false;
+  }
+  try {
+    const tokenResult = await getIdTokenResult(targetUser, forceRefresh);
+    return tokenResult.claims.admin === true;
+  } catch (err) {
+    console.warn("Could not read ID token claims:", err);
+    return false;
+  }
 }
 
 interface AuthContextValue {
@@ -41,10 +74,18 @@ interface AuthContextValue {
   authReady: boolean;
   isAdmin: boolean;
   signingIn: boolean;
+  retryingSession: boolean;
   authError: string | null;
-  signInWithGoogle: () => Promise<void>;
-  signInWithRole: (role: "user" | "admin") => Promise<void>;
+  sessionError: string | null;
+  sessionShortError: string | null;
+  adminDialogOpen: boolean;
+  openAdminDialog: () => void;
+  closeAdminDialog: () => void;
+  clearAuthError: () => void;
+  signInAdminWithEmail: (email: string, password: string) => Promise<void>;
+  endGuestSession: () => Promise<void>;
   signOutUser: () => Promise<void>;
+  retryAnonymousSession: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -54,9 +95,15 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [isAdmin, setIsAdmin] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [retryingSession, setRetryingSession] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionShortError, setSessionShortError] = useState<string | null>(null);
+  const [adminDialogOpen, setAdminDialogOpen] = useState(false);
+
   const checkingAdminRoleRef = useRef(false);
-  const preserveAuthErrorRef = useRef(false);
+  const anonAttemptedRef = useRef(false);
+  const lastVerifiedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -66,38 +113,99 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      setUser(nextUser);
-      if (nextUser) {
-        preserveAuthErrorRef.current = false;
-        setAuthError(null);
-      } else if (preserveAuthErrorRef.current) {
-        preserveAuthErrorRef.current = false;
-      } else {
-        setAuthError(null);
-      }
-
       if (!nextUser) {
+        lastVerifiedUidRef.current = null;
+        setUser(null);
         setIsAdmin(false);
+
+        // Automatically establish a silent anonymous session for public visitors.
+        if (!anonAttemptedRef.current) {
+          anonAttemptedRef.current = true;
+          try {
+            await signInAnonymously(auth);
+            setSessionError(null);
+            setSessionShortError(null);
+            return;
+          } catch (err) {
+            const code = getFirebaseErrorCode(err);
+            console.warn(
+              `Anonymous sign-in failed (${code || "unknown"}). Verify Anonymous Auth and account-creation restrictions in Firebase Console.`,
+              err
+            );
+            const formatted = formatAnonymousAuthError(err);
+            setSessionShortError(formatted.shortMessage);
+            setSessionError(formatted.userMessage);
+          }
+        }
+
         setAuthReady(true);
         return;
       }
 
+      anonAttemptedRef.current = false;
+      setSessionError(null);
+      setSessionShortError(null);
+      setUser(nextUser);
+
+      if (lastVerifiedUidRef.current !== nextUser.uid) {
+        setIsAdmin(false);
+      }
+
       try {
         const adminFlag = await resolveIsAdminForUser(nextUser);
+        lastVerifiedUidRef.current = nextUser.uid;
         setIsAdmin(adminFlag);
-        if (nextUser.emailVerified) {
+        if (!nextUser.isAnonymous && nextUser.emailVerified && adminFlag) {
           await ensureUserProfile(nextUser).catch((err) => {
             console.warn("Profile sync warning:", err);
           });
         }
       } catch (err) {
         console.warn("Admin check warning:", err);
+        setIsAdmin(false);
       } finally {
         setAuthReady(true);
       }
     });
 
     return () => unsubscribe();
+  }, []);
+
+  const openAdminDialog = useCallback(() => {
+    setAuthError(null);
+    setAdminDialogOpen(true);
+  }, []);
+
+  const closeAdminDialog = useCallback(() => {
+    setAdminDialogOpen(false);
+    setAuthError(null);
+  }, []);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const retryAnonymousSession = useCallback(async () => {
+    if (!isFirebaseConfigured) return;
+    setRetryingSession(true);
+    anonAttemptedRef.current = true;
+    try {
+      const cred = await signInAnonymously(auth);
+      setUser(cred.user);
+      setSessionError(null);
+      setSessionShortError(null);
+    } catch (err) {
+      const code = getFirebaseErrorCode(err);
+      console.warn(
+        `Anonymous sign-in retry failed (${code || "unknown"}).`,
+        err
+      );
+      const formatted = formatAnonymousAuthError(err);
+      setSessionShortError(formatted.shortMessage);
+      setSessionError(formatted.userMessage);
+    } finally {
+      setRetryingSession(false);
+    }
   }, []);
 
   if (!isFirebaseConfigured) {
@@ -116,7 +224,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             Project Settings &rarr; Environment Variables) and redeploy.
           </p>
           <div className="p-4 rounded-lg bg-muted/50 border border-border space-y-2">
-            <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <div className="text-xs font-semibold text-muted-foreground">
               Missing Variables
             </div>
             <ul className="space-y-1 font-mono text-xs text-foreground">
@@ -137,53 +245,106 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const signInWithRole = async (role: "user" | "admin") => {
-    setSigningIn(true);
-    preserveAuthErrorRef.current = false;
-    setAuthError(null);
-
-    if (role === "admin") {
-      checkingAdminRoleRef.current = true;
+  // Verify Email/Password credentials in a secondary in-memory Firebase Auth instance first
+  // so that unauthorized or failed attempts never replace the visitor's active anonymous UID.
+  const signInAdminWithEmail = async (emailRaw: string, password: string) => {
+    const email = emailRaw.trim().toLowerCase();
+    if (!email || !password) {
+      const msg = "Please enter both administrator email and password.";
+      setAuthError(msg);
+      throw new Error(msg);
     }
 
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const adminFlag = await resolveIsAdminForUser(result.user);
+    setSigningIn(true);
+    setAuthError(null);
 
-      if (role === "admin" && !adminFlag) {
-        preserveAuthErrorRef.current = true;
-        setAuthError(ADMIN_ACCESS_DENIED_MESSAGE);
-        setUser(null);
-        setIsAdmin(false);
+    let verifierAuth: ReturnType<typeof getSecondaryVerifierAuth> | null = null;
+
+    try {
+      verifierAuth = getSecondaryVerifierAuth();
+      const verifierCred = await signInWithEmailAndPassword(verifierAuth, email, password);
+
+      const candidateEmail = (verifierCred.user.email || "").trim().toLowerCase();
+      if (candidateEmail !== AUTHORIZED_ADMIN_EMAIL) {
+        await signOut(verifierAuth).catch(() => undefined);
+        throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
+      }
+
+      if (!verifierCred.user.emailVerified) {
+        await signOut(verifierAuth).catch(() => undefined);
+        throw new Error(
+          "This administrator email is not verified yet. Verify it in Firebase Authentication first."
+        );
+      }
+
+      const tokenResult = await getIdTokenResult(verifierCred.user, true);
+      if (tokenResult.claims.admin !== true) {
+        await signOut(verifierAuth).catch(() => undefined);
+        throw new Error(
+          "This account is missing the required administrator role claim."
+        );
+      }
+
+      await signOut(verifierAuth).catch(() => undefined);
+
+      // Promote primary session only after all 3 server-backed checks succeed.
+      checkingAdminRoleRef.current = true;
+      const primaryCred = await signInWithEmailAndPassword(auth, email, password);
+      const isVerifiedAdmin = await resolveIsAdminForUser(primaryCred.user, true);
+      if (!isVerifiedAdmin) {
         await signOut(auth);
         throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
       }
 
-      if (role === "admin") {
-        setUser(result.user);
-        setIsAdmin(true);
-        setAuthError(null);
-        if (result.user.emailVerified) {
-          await ensureUserProfile(result.user).catch((err) => {
-            console.warn("Profile sync warning:", err);
-          });
-        }
-        setAuthReady(true);
-      }
+      lastVerifiedUidRef.current = primaryCred.user.uid;
+      setUser(primaryCred.user);
+      setIsAdmin(true);
+      setAuthError(null);
+      setSessionError(null);
+      setAdminDialogOpen(false);
+      await ensureUserProfile(primaryCred.user).catch((err) => {
+        console.warn("Profile sync warning:", err);
+      });
+      setAuthReady(true);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Google Sign-In failed.";
+      if (verifierAuth) {
+        await signOut(verifierAuth).catch(() => undefined);
+      }
+      const msg = formatAdminSignInError(err);
       setAuthError(msg);
-      throw err;
+      throw new Error(msg);
     } finally {
       checkingAdminRoleRef.current = false;
       setSigningIn(false);
     }
   };
 
-  const signInWithGoogle = () => signInWithRole("user");
+  // Clears the current guest session and initializes a fresh anonymous UID (for shared devices).
+  const endGuestSession = async () => {
+    setAuthError(null);
+    setSessionError(null);
+    lastVerifiedUidRef.current = null;
+    setIsAdmin(false);
+    anonAttemptedRef.current = true;
+    await signOut(auth);
+    try {
+      const freshCred = await signInAnonymously(auth);
+      setUser(freshCred.user);
+      setSessionError(null);
+      setSessionShortError(null);
+    } catch (err) {
+      setUser(null);
+      const formatted = formatAnonymousAuthError(err);
+      setSessionShortError(formatted.shortMessage);
+      setSessionError(formatted.userMessage);
+    }
+  };
 
   const signOutUser = async () => {
-    preserveAuthErrorRef.current = false;
+    anonAttemptedRef.current = false;
+    lastVerifiedUidRef.current = null;
+    setIsAdmin(false);
+    setAuthError(null);
     await signOut(auth);
   };
 
@@ -194,10 +355,18 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         authReady,
         isAdmin,
         signingIn,
+        retryingSession,
         authError,
-        signInWithGoogle,
-        signInWithRole,
+        sessionError,
+        sessionShortError,
+        adminDialogOpen,
+        openAdminDialog,
+        closeAdminDialog,
+        clearAuthError,
+        signInAdminWithEmail,
+        endGuestSession,
         signOutUser,
+        retryAnonymousSession,
       }}
     >
       {children}

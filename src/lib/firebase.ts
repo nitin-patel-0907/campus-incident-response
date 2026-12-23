@@ -1,8 +1,9 @@
 import { initializeApp, type FirebaseApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import { getAuth, GoogleAuthProvider, onAuthStateChanged, type Auth } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore, type Firestore } from "firebase/firestore";
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "",
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "",
@@ -12,6 +13,7 @@ const firebaseConfig = {
 };
 
 const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || undefined;
+const appCheckSiteKey = (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY || "").trim();
 
 const REQUIRED_FIREBASE_ENV_KEYS = [
   ["VITE_FIREBASE_API_KEY", firebaseConfig.apiKey],
@@ -25,6 +27,7 @@ export const missingFirebaseEnvVars = REQUIRED_FIREBASE_ENV_KEYS.filter(([, val]
 );
 
 export const isFirebaseConfigured = missingFirebaseEnvVars.length === 0;
+export const isAppCheckConfigured = Boolean(appCheckSiteKey);
 
 let app: FirebaseApp | null = null;
 let firestoreInstance: Firestore | null = null;
@@ -32,6 +35,16 @@ let authInstance: Auth | null = null;
 
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
+  if (typeof window !== "undefined" && appCheckSiteKey) {
+    try {
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch (err) {
+      console.warn("Firebase App Check initialization skipped:", err);
+    }
+  }
   firestoreInstance = firestoreDatabaseId
     ? getFirestore(app, firestoreDatabaseId)
     : getFirestore(app);
@@ -42,20 +55,16 @@ if (isFirebaseConfigured) {
 export const db = firestoreInstance as Firestore;
 export const auth = authInstance as Auth;
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: "select_account" });
 
-export const BOOTSTRAPPED_ADMIN_EMAILS = Array.from(
-  new Set(
-    [
-      "nitinpatel7337@gmail.com",
-      "nkp.main8946@gmail.com",
-      ...(import.meta.env.VITE_ADMIN_EMAIL || "").split(","),
-    ]
-      .map((email) => email.trim().toLowerCase())
-      .filter(Boolean)
-  )
-);
+// Single authorized campus safety administrator (must match firestore.rules isAdmin())
+const DEFAULT_ADMIN_EMAIL = "nkp.main8946@gmail.com";
+export const AUTHORIZED_ADMIN_EMAIL = (
+  (import.meta.env.VITE_ADMIN_EMAIL || "").split(",")[0]?.trim() || DEFAULT_ADMIN_EMAIL
+).toLowerCase();
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = BOOTSTRAPPED_ADMIN_EMAILS[0] || "";
+export const BOOTSTRAPPED_ADMIN_EMAIL = AUTHORIZED_ADMIN_EMAIL;
+export const BOOTSTRAPPED_ADMIN_EMAILS = [AUTHORIZED_ADMIN_EMAIL];
 
 export enum OperationType {
   CREATE = "create",

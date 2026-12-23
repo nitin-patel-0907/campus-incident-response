@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { Link } from "react-router-dom";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -19,6 +20,12 @@ import {
   PhoneCall,
   MapPin,
   Lock,
+  UserRound,
+  History,
+  Copy,
+  Check,
+  KeyRound,
+  RefreshCw,
 } from "lucide-react";
 import { useAuth } from "@/components/FirebaseProvider";
 import {
@@ -30,12 +37,12 @@ import {
   classifyIncident,
   detectSpam,
 } from "@/lib/incidentEngine";
+import { createTrackingCredential } from "@/lib/tracking";
 import { submitIncidentToFirestore } from "@/lib/firestoreStore";
 import { PageCard, StatusBadge } from "@/components/DashboardPrimitives";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -44,6 +51,19 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatLabel, severityBadgeClass, statusBadgeClass } from "@/lib/utils";
+
+const CAMPUS_LOCATIONS = [
+  "Main Campus Library",
+  "Science & Engineering Complex",
+  "Student Union Building",
+  "Residence Hall A",
+  "Residence Hall B",
+  "North Parking Deck",
+  "Arts & Humanities Pavilion",
+  "Athletic Center",
+  "Main Quad",
+  "Campus Health Center",
+];
 
 const reportSchema = z.object({
   report: z
@@ -61,8 +81,10 @@ const reportSchema = z.object({
   anonymous: z.boolean(),
   reporterName: z.string().max(BLUEPRINT_LIMITS.displayNameMax).optional(),
   universityId: z.string().max(BLUEPRINT_LIMITS.universityIdMax).optional(),
-  reporterRole: z.enum(["student", "faculty", "staff", "visitor"]),
+  reporterRole: z.enum(["student", "faculty", "staff", "other"]),
   contact: z.string().max(BLUEPRINT_LIMITS.contactMax).optional(),
+  // Honeypot anti-bot field (must stay empty for human submissions)
+  website: z.string().optional(),
 });
 
 type ReportFormValues = z.infer<typeof reportSchema>;
@@ -91,14 +113,22 @@ const SAMPLE_REPORTS = [
   },
 ];
 
+const SEVERITY_OPTIONS = [
+  { value: "auto_detect", label: "Auto-Detect" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "critical", label: "Critical" },
+] as const;
+
 const PIPELINE_STEPS = [
   { key: "classify", label: "Classify incident details" },
   { key: "review", label: "Evaluate human review rules" },
-  { key: "save", label: "Save securely to Firestore" },
+  { key: "save", label: "Confirm & save to Firestore" },
 ] as const;
 
 export default function ReportIncidentPage() {
-  const { user } = useAuth();
+  const { user, sessionError, retryingSession, retryAnonymousSession } = useAuth();
   const queryClient = useQueryClient();
 
   const [uploadedImages, setUploadedImages] = useState<ImageAnalysisResult[]>([]);
@@ -106,6 +136,8 @@ export default function ReportIncidentPage() {
   const [activeStep, setActiveStep] = useState<number>(-1);
   const [spamResult, setSpamResult] = useState<SpamResult | null>(null);
   const [analyzedResult, setAnalyzedResult] = useState<AnalyzedIncidentPayload | null>(null);
+  const [issuedTrackingCode, setIssuedTrackingCode] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<"ref" | "code" | null>(null);
 
   const form = useForm<ReportFormValues>({
     resolver: zodResolver(reportSchema),
@@ -115,27 +147,70 @@ export default function ReportIncidentPage() {
       incidentType: "auto_detect",
       severity: "auto_detect",
       location: "",
-      anonymous: false,
+      anonymous: false, // Identified Report is always the default regardless of Firebase session type
       reporterName: "",
       universityId: "",
       reporterRole: "student",
       contact: "",
+      website: "",
     },
   });
 
   const anonymousValue = form.watch("anonymous");
   const reportValue = form.watch("report") || "";
 
+  const setReportingMode = (isAnon: boolean) => {
+    form.setValue("anonymous", isAnon, { shouldDirty: true });
+    if (isAnon) {
+      form.setValue("reporterName", "");
+      form.setValue("universityId", "");
+      form.setValue("contact", "");
+    }
+  };
+
+  const handleCopy = async (value: string, field: "ref" | "code") => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      toast.success(field === "code" ? "Tracking code copied." : "Reference number copied.");
+      window.setTimeout(() => {
+        setCopiedField((prev) => (prev === field ? null : prev));
+      }, 2000);
+    } catch {
+      toast.error("Copy unavailable. Please select and copy the value manually.");
+    }
+  };
+
   const submitMutation = useMutation({
     mutationFn: async (values: ReportFormValues) => {
-      if (!user?.uid) throw new Error("Please sign in to submit an incident.");
+      // Honeypot check: block simple automated bots cleanly without hitting AI or Firestore.
+      if (values.website && values.website.trim().length > 0) {
+        return {
+          spam: {
+            isSpam: true,
+            category: "automated",
+            reason: "Submission was blocked by automated bot protection.",
+            confidence: 0.99,
+          },
+          analyzed: null,
+          trackingCode: null,
+        };
+      }
+
+      if (!user?.uid) {
+        throw new Error(
+          sessionError ||
+            "Reporting session is not connected yet. Check your connection or try retrying the guest session."
+        );
+      }
 
       setActiveStep(0);
       const localSpam = detectSpam(values.report);
       if (localSpam.isSpam) {
-        return { spam: localSpam, analyzed: null };
+        return { spam: localSpam, analyzed: null, trackingCode: null };
       }
 
+      // classifyIncident transparently falls back to deterministic heuristics if AI fails or rate limits.
       const analyzed = await classifyIncident({
         report: values.report,
         executionMode: values.executionMode,
@@ -143,10 +218,10 @@ export default function ReportIncidentPage() {
         severity: values.severity,
         location: values.location,
         anonymous: values.anonymous,
-        reporterName: values.reporterName,
-        universityId: values.universityId,
-        reporterRole: values.reporterRole,
-        contact: values.contact,
+        reporterName: values.anonymous ? undefined : values.reporterName?.trim() || undefined,
+        universityId: values.anonymous ? undefined : values.universityId?.trim() || undefined,
+        reporterRole: values.anonymous ? undefined : values.reporterRole,
+        contact: values.anonymous ? undefined : values.contact?.trim() || undefined,
         uploadedImages,
       });
 
@@ -159,45 +234,55 @@ export default function ReportIncidentPage() {
             confidence: analyzed.confidenceScore / 100,
           },
           analyzed: null,
+          trackingCode: null,
         };
       }
 
       setActiveStep(1);
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const credential = await createTrackingCredential();
 
       setActiveStep(2);
+      // Do NOT derive anonymous from user.isAnonymous — honor only the user's explicit reporting mode.
       await submitIncidentToFirestore({
         uid: user.uid,
         analyzed,
         reporterName: values.anonymous
           ? undefined
-          : values.reporterName || user.displayName || "Campus Member",
-        universityId: values.anonymous ? undefined : values.universityId,
+          : values.reporterName?.trim() || "Campus Member",
+        universityId: values.anonymous ? undefined : values.universityId?.trim() || undefined,
         reporterRole: values.anonymous ? undefined : values.reporterRole,
-        contact: values.anonymous ? undefined : values.contact || user.email || undefined,
+        contact: values.anonymous ? undefined : values.contact?.trim() || undefined,
+        trackingRecord: {
+          trackingCodeHash: credential.trackingCodeHash,
+          trackingCodeSalt: credential.trackingCodeSalt,
+        },
       });
 
-      return { spam: null, analyzed };
+      return { spam: null, analyzed, trackingCode: credential.trackingCode };
     },
-    onSuccess: ({ spam, analyzed }) => {
+    onSuccess: ({ spam, analyzed, trackingCode }) => {
       setActiveStep(3);
       if (spam) {
         setSpamResult(spam);
         setAnalyzedResult(null);
-        toast.warning(`Submission flagged as ${spam.category}: ${spam.reason}`);
+        setIssuedTrackingCode(null);
+        toast.warning(`Submission needs attention: ${spam.reason}`);
         return;
       }
       setSpamResult(null);
       setAnalyzedResult(analyzed);
-      toast.success(`Incident ${analyzed?.incidentId} saved successfully.`);
+      setIssuedTrackingCode(trackingCode);
+      toast.success(`Incident ${analyzed?.incidentId} confirmed and saved.`);
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
+      queryClient.invalidateQueries({ queryKey: ["incident-history-summary"] });
       queryClient.invalidateQueries({ queryKey: ["review-queue"] });
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
     onError: (err) => {
       setActiveStep(-1);
-      toast.error(err instanceof Error ? err.message : "Failed to save incident.");
+      setIssuedTrackingCode(null);
+      toast.error(err instanceof Error ? err.message : "Failed to save incident to Firestore.");
     },
   });
 
@@ -207,6 +292,10 @@ export default function ReportIncidentPage() {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       toast.error("Only image files are supported.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Image must be 10 MB or smaller.");
       return;
     }
     setAnalyzingImage(true);
@@ -233,6 +322,7 @@ export default function ReportIncidentPage() {
     form.setValue("location", sample.location);
     setSpamResult(null);
     setAnalyzedResult(null);
+    setIssuedTrackingCode(null);
     setActiveStep(-1);
   };
 
@@ -245,14 +335,14 @@ export default function ReportIncidentPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            Report a Campus Incident
+            Report an Incident
           </h2>
           <p className="text-sm text-muted-foreground">
-            Submit non-emergency safety concerns for triage, human oversight, and tracking.
+            No login required. Submit an identified or anonymous report immediately.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-muted-foreground mr-1">Quick examples:</span>
+          <span className="text-xs text-muted-foreground mr-1">Examples:</span>
           {SAMPLE_REPORTS.map((sample) => (
             <Button
               key={sample.label}
@@ -267,17 +357,45 @@ export default function ReportIncidentPage() {
         </div>
       </div>
 
-      {/* Prominent Immediate Emergency Guidance (always accessible, zero fabricated numbers) */}
+      {/* Contextual session notice shown only where reporting is affected */}
+      {!user?.uid && sessionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-warning/40 bg-warning/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm text-foreground">
+            <AlertTriangle className="h-4 w-4 text-[#8C5B12] dark:text-[#F2C882] shrink-0 mt-0.5" />
+            <span>{sessionError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={retryingSession}
+            onClick={() => void retryAnonymousSession()}
+            className="shrink-0"
+          >
+            {retryingSession ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            {retryingSession ? "Retrying..." : "Retry Session"}
+          </Button>
+        </div>
+      )}
+
+      {/* Prominent Immediate Emergency Guidance */}
       <div className="rounded-xl border border-[#A6322B]/30 bg-[#A6322B]/8 dark:bg-[#A6322B]/15 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4">
         <div className="h-10 w-10 rounded-lg bg-[#A6322B]/15 border border-[#A6322B]/25 flex items-center justify-center text-[#8F2822] dark:text-[#F09A94] shrink-0">
           <PhoneCall className="h-5 w-5" />
         </div>
         <div className="space-y-1 flex-1">
           <div className="text-sm font-semibold text-[#8F2822] dark:text-[#F09A94]">
-            Immediate Emergency? Contact Emergency Services Directly
+            Immediate Emergency? Contact Emergency Services First
           </div>
           <p className="text-xs sm:text-sm text-foreground/85 leading-relaxed">
-            This online form is for standard campus incident reporting and follow-up. If anyone is in immediate danger, injured, or witnessing an active threat, move to a safe location and contact your local emergency services or campus safety desk immediately. Do not wait for automated triage.
+            If anyone is in immediate danger, injured, or witnessing an active threat, move to a safe location and contact your local emergency services or campus safety desk directly. Do not wait for online submission processing.
           </p>
         </div>
       </div>
@@ -285,15 +403,151 @@ export default function ReportIncidentPage() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Structured Multi-Section Reporting Form */}
         <PageCard className="p-5 sm:p-7 xl:col-span-7">
-          <form onSubmit={(e) => void onSubmit(e)} className="divide-y divide-border">
-            {/* Section 1: Description */}
-            <section className="pb-6 space-y-3">
+          <form onSubmit={(e) => void onSubmit(e)} className="divide-y divide-border" noValidate>
+            {/* Invisible honeypot field to block simple automated bots */}
+            <div className="sr-only" aria-hidden="true">
+              <label htmlFor="website-field">Leave this field empty</label>
+              <input
+                id="website-field"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                {...form.register("website")}
+              />
+            </div>
+
+            {/* Section 1: Reporting Mode & Reporter Information */}
+            <section className="pb-6 space-y-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-foreground">
+                  1. Reporting Mode
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Both modes work without creating an account. Choose whether to share your details privately with campus safety staff or stay anonymous.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="Reporting mode">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!anonymousValue}
+                  onClick={() => setReportingMode(false)}
+                  className={`text-left rounded-xl border p-3.5 transition-colors ${
+                    !anonymousValue
+                      ? "border-primary bg-primary/8 ring-1 ring-primary/30"
+                      : "border-border bg-background hover:bg-muted/50"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                    <UserRound className="h-4 w-4 text-primary shrink-0" />
+                    Submit Identified Report
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
+                    Default. Name &amp; contact stored privately for follow-up only.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={anonymousValue}
+                  onClick={() => setReportingMode(true)}
+                  className={`text-left rounded-xl border p-3.5 transition-colors ${
+                    anonymousValue
+                      ? "border-primary bg-primary/8 ring-1 ring-primary/30"
+                      : "border-border bg-background hover:bg-muted/50"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                    <EyeOff className="h-4 w-4 text-primary shrink-0" />
+                    Submit Anonymously
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
+                    No name, roll number, or contact info is saved.
+                  </p>
+                </button>
+              </div>
+
+              {!anonymousValue ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="reporter-name" className="text-xs font-medium text-foreground">
+                      Full name (optional)
+                    </Label>
+                    <Input
+                      id="reporter-name"
+                      maxLength={BLUEPRINT_LIMITS.displayNameMax}
+                      placeholder="Your full name"
+                      {...form.register("reporterName")}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="university-id" className="text-xs font-medium text-foreground">
+                      University roll number (optional)
+                    </Label>
+                    <Input
+                      id="university-id"
+                      maxLength={BLUEPRINT_LIMITS.universityIdMax}
+                      placeholder="e.g., 2024CS0142"
+                      {...form.register("universityId")}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-medium text-foreground">Role</Label>
+                    <Controller
+                      control={form.control}
+                      name="reporterRole"
+                      render={({ field }) => (
+                        <Select value={field.value} onValueChange={field.onChange}>
+                          <SelectTrigger aria-label="Reporter role">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="student">Student</SelectItem>
+                            <SelectItem value="faculty">Faculty</SelectItem>
+                            <SelectItem value="staff">Staff</SelectItem>
+                            <SelectItem value="other">Other</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="reporter-contact" className="text-xs font-medium text-foreground">
+                      Contact number or email (optional)
+                    </Label>
+                    <Input
+                      id="reporter-contact"
+                      maxLength={BLUEPRINT_LIMITS.contactMax}
+                      placeholder="Phone number or email address"
+                      {...form.register("contact")}
+                    />
+                  </div>
+                  <p className="sm:col-span-2 text-[11px] text-muted-foreground flex items-center gap-1.5">
+                    <Lock className="h-3 w-3 shrink-0" />
+                    Identity details are stored in a separate private record visible only to you and the authorized administrator.
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-border bg-muted/40 p-3.5 text-xs text-muted-foreground leading-relaxed flex items-start gap-2.5">
+                  <EyeOff className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-semibold text-foreground">Anonymous reporting active. </span>
+                    No personal identity details (name, roll number, role, or contact info) are collected or stored with this report. An internal browser session identifier is used solely so you can access your own report status in this browser.
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Description */}
+            <section className="py-6 space-y-3">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
-                  1. What Happened
+                  2. What Happened
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Required. Share clear facts such as what occurred, when, and any hazards present.
+                  Required. Share clear facts such as what occurred, when, and any immediate hazards.
                 </p>
               </div>
               <div className="space-y-1.5">
@@ -319,24 +573,46 @@ export default function ReportIncidentPage() {
                   </p>
                 ) : (
                   <p className="text-[11px] text-muted-foreground">
-                    Minimum {BLUEPRINT_LIMITS.descriptionMin} characters. Avoid including unnecessary personal data.
+                    Minimum {BLUEPRINT_LIMITS.descriptionMin} characters. Avoid including unnecessary personal information about others.
                   </p>
                 )}
               </div>
             </section>
 
-            {/* Section 2: Details & Location */}
+            {/* Section 3: Location, Classification & Severity */}
             <section className="py-6 space-y-4">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
-                  2. Category, Severity & Location
+                  3. Location, Category &amp; Severity
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Leave category or severity on Auto-Detect if you are unsure.
+                  Choose a campus location or type details. Leave category or severity on Auto-Detect if you are unsure.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="location" className="text-xs font-medium text-foreground">
+                    Campus Location
+                  </Label>
+                  <div className="relative">
+                    <MapPin className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Input
+                      id="location"
+                      list="campus-locations-list"
+                      maxLength={BLUEPRINT_LIMITS.locationMax}
+                      placeholder="e.g., Main Campus Library, 3rd Floor Quiet Area"
+                      className="pl-9"
+                      {...form.register("location")}
+                    />
+                    <datalist id="campus-locations-list">
+                      {CAMPUS_LOCATIONS.map((loc) => (
+                        <option key={loc} value={loc} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium text-foreground">Incident Category</Label>
                   <Controller
@@ -355,6 +631,7 @@ export default function ReportIncidentPage() {
                           <SelectItem value="vandalism">Vandalism</SelectItem>
                           <SelectItem value="safety">Safety Hazard</SelectItem>
                           <SelectItem value="maintenance">Maintenance</SelectItem>
+                          <SelectItem value="other">Other</SelectItem>
                         </SelectContent>
                       </Select>
                     )}
@@ -362,47 +639,7 @@ export default function ReportIncidentPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-medium text-foreground">Severity Level</Label>
-                  <Controller
-                    control={form.control}
-                    name="severity"
-                    render={({ field }) => (
-                      <Select value={field.value} onValueChange={field.onChange}>
-                        <SelectTrigger aria-label="Severity level">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="auto_detect">Auto-Detect</SelectItem>
-                          <SelectItem value="low">Low — Routine concern</SelectItem>
-                          <SelectItem value="medium">Medium — Moderate risk</SelectItem>
-                          <SelectItem value="high">High — Urgent attention</SelectItem>
-                          <SelectItem value="critical">Critical — Severe hazard</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    )}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="location" className="text-xs font-medium text-foreground">
-                    Campus Location
-                  </Label>
-                  <div className="relative">
-                    <MapPin className="h-4 w-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <Input
-                      id="location"
-                      maxLength={BLUEPRINT_LIMITS.locationMax}
-                      placeholder="e.g., Main Library, 3rd Floor Quiet Area"
-                      className="pl-9"
-                      {...form.register("location")}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-medium text-muted-foreground">
+                  <Label className="text-xs font-medium text-foreground">
                     Workflow Mode (optional)
                   </Label>
                   <Controller
@@ -422,92 +659,37 @@ export default function ReportIncidentPage() {
                   />
                 </div>
               </div>
-            </section>
 
-            {/* Section 3: Privacy & Optional Reporter Details */}
-            <section className="py-6 space-y-4">
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex items-start gap-2.5">
-                  <EyeOff className="h-4 w-4 text-primary shrink-0 mt-0.5" />
-                  <div>
-                    <h3 className="text-sm font-semibold text-foreground">
-                      3. Submit Anonymously
-                    </h3>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Optional. When off, your contact details are stored separately in a restricted private record.
-                    </p>
-                  </div>
-                </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-medium text-foreground">Severity Level</Label>
                 <Controller
                   control={form.control}
-                  name="anonymous"
+                  name="severity"
                   render={({ field }) => (
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                      aria-label="Submit anonymously"
-                    />
+                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Severity level">
+                      {SEVERITY_OPTIONS.map((opt) => {
+                        const active = field.value === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => field.onChange(opt.value)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                              active
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "bg-background text-foreground border-border hover:bg-muted/70"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 />
               </div>
-
-              {!anonymousValue && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div className="space-y-1">
-                    <Label htmlFor="reporter-name" className="text-xs text-muted-foreground">
-                      Full name (optional)
-                    </Label>
-                    <Input
-                      id="reporter-name"
-                      maxLength={BLUEPRINT_LIMITS.displayNameMax}
-                      placeholder="Reporter name"
-                      {...form.register("reporterName")}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="university-id" className="text-xs text-muted-foreground">
-                      University ID (optional)
-                    </Label>
-                    <Input
-                      id="university-id"
-                      maxLength={BLUEPRINT_LIMITS.universityIdMax}
-                      placeholder="e.g., STU-1024"
-                      {...form.register("universityId")}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground">Campus Role</Label>
-                    <Controller
-                      control={form.control}
-                      name="reporterRole"
-                      render={({ field }) => (
-                        <Select value={field.value} onValueChange={field.onChange}>
-                          <SelectTrigger aria-label="Reporter role">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="student">Student</SelectItem>
-                            <SelectItem value="faculty">Faculty</SelectItem>
-                            <SelectItem value="staff">Staff</SelectItem>
-                            <SelectItem value="visitor">Visitor</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="reporter-contact" className="text-xs text-muted-foreground">
-                      Email or phone (optional)
-                    </Label>
-                    <Input
-                      id="reporter-contact"
-                      maxLength={BLUEPRINT_LIMITS.contactMax}
-                      placeholder="Preferred contact method"
-                      {...form.register("contact")}
-                    />
-                  </div>
-                </div>
-              )}
             </section>
 
             {/* Section 4: Optional Evidence */}
@@ -515,10 +697,10 @@ export default function ReportIncidentPage() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">
-                    4. Attach Image Evidence (Optional)
+                    4. Attach Photo Evidence (Optional)
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Images are checked for authenticity; only metadata is stored with your report.
+                    Images are screened for authenticity; only analysis metadata is attached to the report (raw photos are not stored in Firestore).
                   </p>
                 </div>
                 <label
@@ -580,7 +762,7 @@ export default function ReportIncidentPage() {
             <div className="pt-6 space-y-3">
               <Button
                 type="submit"
-                disabled={submitMutation.isPending}
+                disabled={submitMutation.isPending || !user?.uid}
                 className="w-full"
                 size="lg"
               >
@@ -589,17 +771,27 @@ export default function ReportIncidentPage() {
                 ) : (
                   <Send className="h-4 w-4" />
                 )}
-                {submitMutation.isPending ? "Submitting Report..." : "Submit Incident Report"}
+                {submitMutation.isPending
+                  ? "Confirming Submission..."
+                  : !user?.uid
+                  ? "Session Required to Submit"
+                  : "Submit Incident Report"}
               </Button>
               <div className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
                 <Lock className="h-3 w-3 shrink-0" />
-                <span>Saved securely with role-isolated reporter identity protection.</span>
+                <span>
+                  {!user?.uid
+                    ? "Reconnect your guest session above before submitting this report."
+                    : anonymousValue
+                    ? "Anonymous report: no identity details will be stored."
+                    : "Identified report: contact info stored separately with restricted access."}
+                </span>
               </div>
             </div>
           </form>
         </PageCard>
 
-        {/* Right Side: Triage Result & Status Panel */}
+        {/* Right Side: Triage Result & Tracking Credential Panel */}
         <div className="xl:col-span-5 space-y-4 xl:sticky xl:top-24">
           <AnimatePresence mode="wait">
             {submitMutation.isPending && (
@@ -616,7 +808,7 @@ export default function ReportIncidentPage() {
                       Processing Report
                     </h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Classifying details and storing your incident record
+                      Classifying details and waiting for Firestore confirmation
                     </p>
                   </div>
                   <div className="space-y-2.5">
@@ -667,7 +859,7 @@ export default function ReportIncidentPage() {
                       What Happens After You Submit
                     </h3>
                     <p className="text-xs text-muted-foreground max-w-sm leading-relaxed">
-                      Once submitted, you will receive an incident tracking ID, severity assessment, and recommended next steps here.
+                      Once Firestore confirms your report, you will receive a public reference number, a private tracking code, and next steps right here.
                     </p>
                   </div>
 
@@ -675,27 +867,27 @@ export default function ReportIncidentPage() {
                     <div className="py-3 flex items-start gap-3">
                       <span className="font-mono font-semibold text-primary shrink-0">01</span>
                       <div>
-                        <div className="font-semibold text-foreground">Automated categorization</div>
+                        <div className="font-semibold text-foreground">Reliable categorization</div>
                         <div className="text-muted-foreground mt-0.5">
-                          Identifies category and urgency using server-side classification (with local fallback).
+                          Uses server-side AI classification with automatic local fallback so AI delays never block submission.
                         </div>
                       </div>
                     </div>
                     <div className="py-3 flex items-start gap-3">
                       <span className="font-mono font-semibold text-primary shrink-0">02</span>
                       <div>
-                        <div className="font-semibold text-foreground">Human review screening</div>
+                        <div className="font-semibold text-foreground">Safety review screening</div>
                         <div className="text-muted-foreground mt-0.5">
-                          High-severity, sensitive, or flagged reports are routed to the oversight queue.
+                          High-severity, sensitive, or media-attached reports are routed for administrator review.
                         </div>
                       </div>
                     </div>
                     <div className="py-3 flex items-start gap-3 pb-0">
                       <span className="font-mono font-semibold text-primary shrink-0">03</span>
                       <div>
-                        <div className="font-semibold text-foreground">Private tracking record</div>
+                        <div className="font-semibold text-foreground">Private tracking code</div>
                         <div className="text-muted-foreground mt-0.5">
-                          You can monitor status changes at any time under Incident History.
+                          Only a salted SHA-256 hash of your tracking code is saved — the raw code is shown once after confirmation.
                         </div>
                       </div>
                     </div>
@@ -743,14 +935,77 @@ export default function ReportIncidentPage() {
                 <PageCard className="p-6 space-y-5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="space-y-1">
-                      <div className="text-xs font-mono text-muted-foreground">
-                        {analyzedResult.incidentId}
+                      <div className="text-xs font-semibold text-[#3A5D46] dark:text-[#B4D8BF]">
+                        Submission Confirmed
                       </div>
                       <h3 className="text-lg font-bold text-foreground">
-                        {formatLabel(analyzedResult.incidentType)} — {analyzedResult.location}
+                        {formatLabel(analyzedResult.incidentType)}
                       </h3>
+                      <div className="text-xs text-muted-foreground flex items-center gap-1">
+                        <MapPin className="h-3 w-3 shrink-0" />
+                        {analyzedResult.location}
+                      </div>
                     </div>
-                    <CheckCircle2 className="h-5 w-5 text-success shrink-0 mt-1" />
+                    <CheckCircle2 className="h-6 w-6 text-success shrink-0 mt-0.5" />
+                  </div>
+
+                  {/* Public Reference Number + Private Tracking Code */}
+                  <div className="space-y-3 rounded-xl border border-border bg-muted/35 p-4">
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        Incident Reference Number
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <code className="font-mono text-xs sm:text-sm font-semibold text-foreground break-all">
+                          {analyzedResult.incidentId}
+                        </code>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleCopy(analyzedResult.incidentId, "ref")}
+                          className="shrink-0 h-8"
+                        >
+                          {copiedField === "ref" ? (
+                            <Check className="h-3.5 w-3.5 text-success" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedField === "ref" ? "Copied" : "Copy"}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {issuedTrackingCode && (
+                      <div className="pt-3 border-t border-border space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+                          <KeyRound className="h-3.5 w-3.5 text-primary" />
+                          Private Tracking Code (shown once)
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <code className="font-mono text-xs sm:text-sm font-bold text-primary tracking-wide break-all">
+                            {issuedTrackingCode}
+                          </code>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void handleCopy(issuedTrackingCode, "code")}
+                            className="shrink-0 h-8"
+                          >
+                            {copiedField === "code" ? (
+                              <Check className="h-3.5 w-3.5 text-success" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            {copiedField === "code" ? "Copied" : "Copy"}
+                          </Button>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-relaxed">
+                          Save this tracking code securely. Only its cryptographic hash is stored in Firestore — we cannot display this code again after you leave this page.
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap gap-2">
@@ -763,12 +1018,8 @@ export default function ReportIncidentPage() {
                       className={statusBadgeClass(analyzedResult.status)}
                     />
                     <StatusBadge
-                      label={analyzedResult.source === "gemini" ? "Gemini AI" : "Heuristic Fallback"}
-                      className={
-                        analyzedResult.source === "gemini"
-                          ? "bg-primary/12 text-primary border-primary/28"
-                          : "bg-beige text-beige-foreground border-border"
-                      }
+                      label={analyzedResult.anonymous ? "Anonymous" : "Identified"}
+                      className="bg-muted text-foreground border-border"
                     />
                   </div>
 
@@ -782,7 +1033,7 @@ export default function ReportIncidentPage() {
                     <div className="flex items-start gap-2.5 p-3.5 rounded-lg border border-warning/35 bg-warning/10 text-xs">
                       <AlertTriangle className="h-4 w-4 text-[#8C5B12] dark:text-[#F2C882] shrink-0 mt-0.5" />
                       <div className="leading-relaxed">
-                        <span className="font-semibold text-foreground">Queued for Human Review: </span>
+                        <span className="font-semibold text-foreground">Queued for Review: </span>
                         <span className="text-muted-foreground">
                           {analyzedResult.reviewExplanation}
                         </span>
@@ -790,36 +1041,26 @@ export default function ReportIncidentPage() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <div className="p-3 rounded-lg bg-muted/35 border border-border">
-                      <div className="text-[11px] text-muted-foreground">Overall Score</div>
-                      <div className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-                        {analyzedResult.overallScore}
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-lg bg-muted/35 border border-border">
-                      <div className="text-[11px] text-muted-foreground">Confidence</div>
-                      <div className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-                        {analyzedResult.confidenceScore}%
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-lg bg-muted/35 border border-border">
-                      <div className="text-[11px] text-muted-foreground">Execution Rate</div>
-                      <div className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-                        {analyzedResult.successRate}%
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-lg bg-muted/35 border border-border">
-                      <div className="text-[11px] text-muted-foreground">Preparedness</div>
-                      <div className="text-xl font-bold tabular-nums text-foreground mt-0.5">
-                        {analyzedResult.preparednessScore}
-                      </div>
-                    </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-muted-foreground">
+                    <span>
+                      Classification:{" "}
+                      {analyzedResult.source === "gemini" ? "Gemini AI" : "Local fallback"}
+                    </span>
+                    <span className="tabular-nums">
+                      Confidence: {analyzedResult.confidenceScore}%
+                    </span>
                   </div>
+
+                  <Button asChild size="sm" className="w-full">
+                    <Link to={`/history?open=${encodeURIComponent(analyzedResult.incidentId)}`}>
+                      <History className="h-3.5 w-3.5" />
+                      View My Report
+                    </Link>
+                  </Button>
                 </PageCard>
 
                 <PageCard className="p-6 space-y-3">
-                  <h4 className="text-sm font-semibold text-foreground">Recommended Response Actions</h4>
+                  <h4 className="text-sm font-semibold text-foreground">Recommended Next Steps</h4>
                   <ul className="divide-y divide-border text-sm">
                     {analyzedResult.immediateActions.map((act, i) => (
                       <li key={i} className="py-2.5 first:pt-0 last:pb-0 flex items-start gap-2.5">

@@ -213,7 +213,7 @@
         },
         "reporterRole": {
           "type": "string",
-          "enum": ["student", "faculty", "staff", "visitor"]
+          "enum": ["student", "faculty", "staff", "other", "visitor"]
         },
         "contact": {
           "type": "string",
@@ -225,6 +225,40 @@
         }
       },
       "required": ["incidentId", "ownerId", "reporterName", "reporterRole", "updatedAt"]
+    },
+    "IncidentTracking": {
+      "title": "IncidentTracking",
+      "description": "Backend-only salted SHA-256 hash record for cross-device tracking code verification (zero raw secret, zero PII).",
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackingCodeHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "trackingCodeSalt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["incidentId", "ownerId", "trackingCodeHash", "trackingCodeSalt", "createdAt"]
     },
     "ReviewQueueItem": {
       "title": "ReviewQueueItem",
@@ -372,7 +406,7 @@
     },
     "AdminRecord": {
       "title": "AdminRecord",
-      "description": "Server-managed administrator grant document.",
+      "description": "Legacy server-managed administrator collection (locked closed).",
       "type": "object",
       "properties": {
         "uid": {
@@ -387,7 +421,7 @@
   "firestore": {
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Read-only admin membership lookup keyed by user UID."
+      "description": "Locked closed. Admin access requires verified email + server-issued admin custom claim."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
@@ -404,6 +438,10 @@
     "/incidents/{incidentId}/private/{docId}": {
       "schema": { "$ref": "#/entities/IncidentReporterPrivate" },
       "description": "Reporter identity PII strictly isolated by parent incident ownership or admin."
+    },
+    "/incidentTracking/{incidentId}": {
+      "schema": { "$ref": "#/entities/IncidentTracking" },
+      "description": "Client write-once salted SHA-256 tracking credential hashes; zero client reads."
     },
     "/reviewQueue/{incidentId}": {
       "schema": { "$ref": "#/entities/ReviewQueueItem" },

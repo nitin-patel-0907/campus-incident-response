@@ -273,6 +273,10 @@ export async function submitIncidentToFirestore(params: {
   universityId?: string;
   reporterRole?: string;
   contact?: string;
+  trackingRecord?: {
+    trackingCodeHash: string;
+    trackingCodeSalt: string;
+  };
 }): Promise<void> {
   const { uid, analyzed } = params;
   const incidentRef = doc(db, "incidents", analyzed.incidentId);
@@ -324,6 +328,16 @@ export async function submitIncidentToFirestore(params: {
         privatePayload.contact = clampStr(params.contact, BLUEPRINT_LIMITS.contactMax);
       }
       batch.set(doc(db, "incidents", analyzed.incidentId, "private", "reporter"), privatePayload);
+    }
+
+    if (params.trackingRecord) {
+      batch.set(doc(db, "incidentTracking", analyzed.incidentId), {
+        incidentId: analyzed.incidentId,
+        ownerId: uid,
+        trackingCodeHash: params.trackingRecord.trackingCodeHash.toLowerCase(),
+        trackingCodeSalt: params.trackingRecord.trackingCodeSalt.toLowerCase(),
+        createdAt: serverTimestamp(),
+      });
     }
 
     if (analyzed.humanReviewRequired) {

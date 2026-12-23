@@ -1,41 +1,77 @@
-# AI Campus Incident Response System
+# Campus Safety AI — Incident Response Platform
 
-A full-stack campus safety and incident triage application built with **React 18**, **TypeScript**, **Vite**, **Tailwind CSS**, **Cloud Firestore**, and **server-side Gemini classification** via `@google/genai`.
+A full-stack campus safety and emergency incident reporting application built with **React 18**, **TypeScript**, **Vite**, **Tailwind CSS**, **Cloud Firestore**, and **server-side Gemini classification** via `@google/genai`.
 
-## Features
+## Access Model
 
-- **Incident Reporting & Triage (`/report`)**: Submit incident reports with optional anonymous mode, spam/gibberish filtering, and optional photo attachment screening. Reports are classified server-side by Gemini (`POST /api/v1/ai/classify-incident` and `POST /api/v1/ai/analyze-image`).
-- **Transparent Fallback Mode**: When `GEMINI_API_KEY` is not configured or an upstream model request fails, classification transparently falls back to deterministic rule-based heuristics in `src/lib/heuristics.ts` and tags each stored record with `source: "gemini"` or `source: "heuristic_fallback"`.
-- **Dashboard Analytics (`/`)**: Real-time charts and KPI cards computed from bounded Cloud Firestore queries.
-- **Incident History (`/history`)**: Searchable, filterable record table with detail inspection, protected reporter PII lookup (`/incidents/{id}/private`), resolution sign-off, and spam moderation (admin only).
-- **Human Review Queue (`/review`)**: Triage queue for high/critical incidents, harassment reports, and flagged media attachments with approve/escalate/request-info actions.
-- **Insights & Simulation (`/insights`)**: Policy compliance checklist, location hotspots, day-of-week activity charts, and simulation runner using local heuristic classification.
+1. **Public Visitors (No Login Required)**
+   - Opens directly to the **Command Center (`/`)** with zero login screen or registration gate.
+   - Uses **silent Firebase Anonymous Authentication** persisted across browser refreshes so visitors can immediately submit reports and view their own submissions.
+   - Supports **two reporting modes** without login:
+     - **Submit Identified Report (Default)**: Optional full name, university roll number, role (`Student`, `Faculty`, `Staff`, `Other`), and contact details stored in isolated `/incidents/{id}/private/reporter` subcollections.
+     - **Submit Anonymously**: Hides and clears identity fields, creates no reporter identity record, and stores zero personal details.
+   - Provides an explicit **End Guest Session** button (in the sidebar footer and on `/history`) to clear the current session on shared campus computers.
+   - Guests can read only incidents matching their own `ownerId` UID and cannot modify, resolve, delete, or read other users' reports.
 
-## Architecture
+2. **Private Report Tracking (Same-Device & Cross-Device)**
+   - After Firestore confirms submission, users receive:
+     - A public **Incident Reference Number** (`INC-...`)
+     - A separate high-entropy **Private Tracking Code** (`TRK-XXXX-XXXX-XXXX-XXXX`, 80 bits via `crypto.getRandomValues`)
+   - Only a **salted SHA-256 hash** (`trackingCodeHash` + `trackingCodeSalt`) is stored in `/incidentTracking/{incidentId}` (client write-once, zero client reads). Raw tracking codes are never stored.
+   - **Same-device tracking** works immediately via `/history` (**My Submitted Reports**).
+   - **Cross-device recovery** (`/api/v1/tracking/lookup`) is rate-limited and includes a constant-time hash verification helper (`verifyTrackingCodeHash`), returning HTTP `503` until connected to a trusted backend with Firestore Admin SDK access (Cloud Function or upgraded Firebase project). Reference numbers alone can never retrieve a report.
 
-- **Frontend (`src/`)**: React 18 SPA using React Router, TanStack Query, shadcn/ui primitives (Radix UI + Tailwind CSS), Recharts, React Hook Form + Zod, Framer Motion, and Sonner toasts.
-- **Primary Data Store (Cloud Firestore)**: All incident, review queue, user profile, and append-only audit log reads/writes go directly from `src/lib/firestoreStore.ts` to Cloud Firestore under strict security rules (`firestore.rules`).
-- **Thin Backend (`server.ts`)**: Express 5 server serving the Vite dev middleware (or static `dist/` in production) plus two AI proxy endpoints:
-  - `POST /api/v1/ai/classify-incident` — structured JSON triage using `@google/genai` (`gemini-helium`) with heuristic fallback.
-  - `POST /api/v1/ai/analyze-image` — multipart image upload (`multer`, 10 MB max) analyzed with Gemini Vision and heuristic fallback.
-  - `GET /api/health` — basic service health check and `geminiConfigured` flag.
+3. **Single Authorized Administrator (Email/Password + Custom Claim)**
+   - **Admin Panel** stays visible under **Administration** in the sidebar with a lock icon for visitors.
+   - Opens an **Email/Password Administrator Login** dialog (no self-registration).
+   - Uses a secondary in-memory Firebase Auth verifier so failed or unauthorized attempts **preserve the visitor's active anonymous reporting session untouched**.
+   - Enforces all three checks in both client code and `firestore.rules`:
+     1. Verified email (`email_verified == true`)
+     2. Exact email match (`nkp.main8946@gmail.com` — must match `firestore.rules`, `src/lib/firebase.ts`, and `VITE_ADMIN_EMAIL`)
+     3. Server-issued custom claim (`request.auth.token.admin == true`)
 
-See [security_spec.md](./security_spec.md) and [firebase-blueprint.json](./firebase-blueprint.json) for the full data model, split-PII isolation strategy, and Firestore rules contract.
+## Required Firebase Console & Backend Setup
 
-## Important Security Notice — Admin Email Bootstrap
-
-Before deploying `firestore.rules`, replace the placeholder email inside `isAdmin()` in `firestore.rules`:
-
-```js
-// TEMPORARY BOOTSTRAP — replace with your own email before deploying
-request.auth.token.email == 'owner@example.edu'
-```
-
-Replace `'owner@example.edu'` with your verified admin Google account email (or manage admin UIDs in the read-only `/admins/{uid}` Firestore collection), and set `VITE_ADMIN_EMAIL` in `.env` to match.
+1. **Enable Anonymous Authentication & Check Account-Creation Restrictions**:
+   - Firebase Console → **Authentication** → **Sign-in method** → enable **Anonymous**.
+   - If you see `auth/admin-restricted-operation`, open Firebase Console → **Authentication** → **Settings** → **User actions** and make sure **Enable create (sign-up)** is turned ON (Anonymous sign-in creates a temporary UID and is blocked when account creation is restricted).
+   - Also check **Authorized domains** includes your Vercel/production domain and AI Studio preview host.
+2. **Enable Email/Password Authentication**: Enable **Email/Password** under **Sign-in method** (no self-registration UI exists in the app).
+3. **Create the Single Admin Account Manually**: Firebase Console → **Authentication** → **Users** → **Add user** for `nkp.main8946@gmail.com` with a strong password, and verify its email address.
+4. **Deploy Firestore Security Rules** (when deploying outside AI Studio):
+   ```bash
+   npx firebase-tools login
+   npx firebase-tools deploy --only firestore:rules --project YOUR_FIREBASE_PROJECT_ID
+   ```
+5. **Assign the `{ admin: true }` Custom Claim** (run locally from a trusted Admin SDK environment with Application Default Credentials):
+   ```bash
+   node -e "
+   import('firebase-admin/app').then(async ({ initializeApp }) => {
+     const { getAuth } = await import('firebase-admin/auth');
+     initializeApp({ projectId: 'YOUR_PROJECT_ID' });
+     const auth = getAuth();
+     const user = await auth.getUserByEmail('nkp.main8946@gmail.com');
+     await auth.setCustomUserClaims(user.uid, { admin: true });
+     console.log('Assigned admin claim to', user.uid);
+   });
+   "
+   ```
+6. **Cross-Device Tracking Recovery (Optional Backend Upgrade)**:
+   - On a user-owned Firebase/GCP project (with IAM `roles/datastore.viewer`) or a deployed HTTPS **Cloud Function**, wire `POST /api/v1/tracking/lookup` to read `/incidentTracking/{incidentId}` via the Admin SDK, verify with `verifyTrackingCodeHash(trackingCode, salt, hash)`, and return only non-PII status fields (`incidentId`, `incidentType`, `severity`, `status`, `location`, `createdAt`, `updatedAt`).
+7. **Optional — Enable Firebase App Check**: Register your web app under **App Check** with **reCAPTCHA v3** and set `VITE_FIREBASE_APP_CHECK_SITE_KEY`.
+8. **Cloud Storage Security**: Raw image uploads are analyzed in memory on `/api/v1/ai/analyze-image` (10 MB max, MIME-type validated) and not saved to Cloud Storage. If you enable Cloud Storage later, deny public reads/writes by default:
+   ```cel
+   rules_version = '2';
+   service firebase.storage {
+     match /b/{bucket}/o {
+       match /{allPaths=**} {
+         allow read, write: if false;
+       }
+     }
+   }
+   ```
 
 ## Environment Variables
-
-Copy `.env.example` to `.env` and fill in your values:
 
 | Variable | Scope | Purpose |
 | --- | --- | --- |
@@ -45,60 +81,16 @@ Copy `.env.example` to `.env` and fill in your values:
 | `VITE_FIREBASE_AUTH_DOMAIN` | Client | Firebase Auth domain |
 | `VITE_FIREBASE_STORAGE_BUCKET` | Client | Firebase Storage bucket |
 | `VITE_FIREBASE_MESSAGING_SENDER_ID` | Client | Firebase messaging sender ID |
-| `VITE_FIREBASE_FIRESTORE_DATABASE_ID` | Client | Firestore database ID (e.g. `(default)` or named DB) |
-| `VITE_FIREBASE_OAUTH_CLIENT_ID` | Client | Google OAuth client ID |
-| `VITE_ADMIN_EMAIL` | Client | Optional admin email bootstrap matching `firestore.rules` |
+| `VITE_FIREBASE_FIRESTORE_DATABASE_ID` | Client | Firestore database ID |
+| `VITE_ADMIN_EMAIL` | Client | Single authorized admin email (must match `firestore.rules`) |
+| `VITE_FIREBASE_APP_CHECK_SITE_KEY` | Client | Optional reCAPTCHA v3 site key for Firebase App Check |
 | `GEMINI_API_KEY` | Server only | Gemini API key for `/api/v1/ai/*` routes (never prefix with `VITE_`) |
-
-## Project Structure
-
-```text
-├── server.ts                  # Express 5 server + Gemini AI endpoints + SPA host
-├── firestore.rules            # Firestore security rules (split-PII, append-only audit logs)
-├── firebase-blueprint.json    # Collection & entity schema blueprint
-├── security_spec.md           # Security specification & access control invariants
-├── src/
-│   ├── App.tsx                # Lazy-loaded routes & providers
-│   ├── index.css              # Tailwind theme tokens & dark-mode Recharts overrides
-│   ├── components/
-│   │   ├── AppLayout.tsx      # Navigation shell, auth & theme controls
-│   │   ├── DashboardPrimitives.tsx
-│   │   ├── ErrorBoundary.tsx
-│   │   ├── FirebaseProvider.tsx
-│   │   └── ui/                # Reusable shadcn/ui primitives
-│   ├── lib/
-│   │   ├── firebase.ts        # Firebase SDK init from VITE_FIREBASE_* env vars
-│   │   ├── firestoreStore.ts  # Direct Firestore CRUD & analytics queries
-│   │   ├── heuristics.ts      # Shared pure heuristic classifier & spam filter
-│   │   ├── incidentEngine.ts  # Client AI caller + heuristic fallback wrapper
-│   │   └── __tests__/         # Vitest unit & static rules tests
-│   └── pages/
-│       ├── DashboardPage.tsx
-│       ├── ReportIncidentPage.tsx
-│       ├── IncidentHistoryPage.tsx
-│       ├── HumanReviewPage.tsx
-│       └── InsightsPage.tsx
-```
-
-## Local Development
-
-```bash
-npm install
-cp .env.example .env
-npm run dev
-```
-
-The server listens on `http://localhost:3000`.
 
 ## Scripts
 
-- `npm run dev` — Start Express + Vite dev server on port 3000
-- `npm run build` — Build frontend bundle (`dist/`) and server bundle (`dist/server.cjs`)
-- `npm start` — Run the production server (`node dist/server.cjs`)
-- `npm run lint` — Run ESLint (including `@firebase/eslint-plugin-security-rules`)
-- `npm test` — Run Vitest unit and rules verification tests
-- `npx tsc --noEmit -p tsconfig.app.json` — Type-check client TypeScript
-
-## License
-
-MIT — see [LICENSE](./LICENSE).
+```bash
+npm run dev     # Start Express + Vite dev server on port 3000
+npm run lint    # ESLint (including @firebase/eslint-plugin-security-rules)
+npm test        # Vitest unit & Firestore rules static verification tests
+npm run build   # Build client bundle and server.cjs
+```

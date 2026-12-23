@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import {
@@ -16,20 +16,32 @@ import {
   Menu,
   X,
   LogOut,
-  LogIn,
   ChevronDown,
   PanelLeftClose,
   PanelLeftOpen,
   Bell,
   ArrowRight,
   Lock,
-  ClipboardCheck,
-  Activity,
+  AlertCircle,
+  Eye,
+  EyeOff,
+  Loader2,
+  UserX,
+  RefreshCw,
 } from "lucide-react";
-import { ADMIN_ACCESS_DENIED_MESSAGE, useAuth } from "@/components/FirebaseProvider";
+import { useAuth } from "@/components/FirebaseProvider";
 import { fetchDashboardAnalyticsFromFirestore } from "@/lib/firestoreStore";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,16 +57,19 @@ import {
 import { cn, formatLabel, formatShortDate, severityBadgeClass } from "@/lib/utils";
 import { StatusBadge } from "@/components/DashboardPrimitives";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Command Center", shortLabel: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/report", label: "Report Incident", shortLabel: "Report", icon: FilePlus2, end: false },
-  { to: "/history", label: "Incident History", shortLabel: "History", icon: History, end: false },
-  { to: "/review", label: "Human Review", shortLabel: "Review", icon: UserCheck, end: false },
-  { to: "/insights", label: "Insights & Analytics", shortLabel: "Insights", icon: LineChart, end: false },
+const OPERATIONS_NAV = [
+  { to: "/", label: "Command Center", icon: LayoutDashboard, end: true },
+  { to: "/report", label: "Report Incident", icon: FilePlus2, end: false },
+  { to: "/history", label: "Incident History", icon: History, end: false },
+];
+
+const ADMIN_EXTRA_NAV = [
+  { to: "/review", label: "Human Review", icon: UserCheck, end: false },
+  { to: "/insights", label: "Insights & Analytics", icon: LineChart, end: false },
 ];
 
 function getInitials(name?: string | null, email?: string | null): string {
-  const source = (name || email || "CS").trim();
+  const source = (name || email || "SA").trim();
   const parts = source.split(/\s+/).filter(Boolean);
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return source.slice(0, 2).toUpperCase();
@@ -63,16 +78,36 @@ function getInitials(name?: string | null, email?: string | null): string {
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [activeSignInRole, setActiveSignInRole] = useState<"user" | "admin" | null>(null);
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [endingGuest, setEndingGuest] = useState(false);
   const { resolvedTheme, setTheme } = useTheme();
-  const { user, authReady, isAdmin, signingIn, authError, signInWithRole, signOutUser } =
-    useAuth();
+  const queryClient = useQueryClient();
+  const {
+    user,
+    authReady,
+    isAdmin,
+    signingIn,
+    retryingSession,
+    authError,
+    sessionShortError,
+    adminDialogOpen,
+    openAdminDialog,
+    closeAdminDialog,
+    clearAuthError,
+    signInAdminWithEmail,
+    endGuestSession,
+    signOutUser,
+    retryAnonymousSession,
+  } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
+  // Strictly scoped to current user's UID when not admin; never exposes campus-wide data to guests.
   const { data: analyticsData } = useQuery({
     queryKey: ["dashboard-analytics", user?.uid, isAdmin],
-    enabled: Boolean(user?.uid),
+    enabled: Boolean(authReady && user?.uid),
     queryFn: () =>
       fetchDashboardAnalyticsFromFirestore({
         uid: user!.uid,
@@ -90,7 +125,7 @@ export function AppLayout() {
 
   const currentNav = location.pathname.startsWith("/admin")
     ? { label: "Admin Panel" }
-    : NAV_ITEMS.find((item) =>
+    : [...OPERATIONS_NAV, ...ADMIN_EXTRA_NAV].find((item) =>
         item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
       );
 
@@ -98,27 +133,54 @@ export function AppLayout() {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
   };
 
-  const handleSignIn = async (role: "user" | "admin") => {
-    setActiveSignInRole(role);
+  const handleAdminClick = () => {
+    setMobileOpen(false);
+    if (isAdmin) {
+      navigate("/admin");
+    } else {
+      openAdminDialog();
+    }
+  };
+
+  const handleCloseAdminDialog = () => {
+    setAdminPassword("");
+    setShowAdminPassword(false);
+    closeAdminDialog();
+  };
+
+  const handleAdminSignIn = async (e: FormEvent) => {
+    e.preventDefault();
     try {
-      await signInWithRole(role);
-      if (role === "admin") {
-        navigate("/admin", { replace: true });
-      }
+      await signInAdminWithEmail(adminEmail, adminPassword);
+      setAdminPassword("");
+      setShowAdminPassword(false);
+      navigate("/admin", { replace: true });
+      toast.success("Administrator access verified.");
+    } catch {
+      // Inline error alert inside dialog displays the exact verification diagnostic.
+    }
+  };
+
+  const handleEndGuestSession = async () => {
+    setEndingGuest(true);
+    try {
+      await endGuestSession();
+      queryClient.clear();
+      toast.success("Guest session cleared. A fresh session has started.");
+      navigate("/", { replace: true });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Google Sign-In failed.";
-      if (msg !== ADMIN_ACCESS_DENIED_MESSAGE) {
-        toast.error(msg);
-      }
+      toast.error(err instanceof Error ? err.message : "Could not end guest session.");
     } finally {
-      setActiveSignInRole(null);
+      setEndingGuest(false);
     }
   };
 
   const handleSignOut = async () => {
     try {
       await signOutUser();
-      toast.success("Signed out successfully.");
+      queryClient.clear();
+      toast.success("Signed out of administrator mode.");
+      navigate("/", { replace: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to sign out.");
     }
@@ -129,133 +191,13 @@ export function AppLayout() {
       <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-6">
         <div className="flex flex-col items-center gap-3 text-muted-foreground">
           <div className="h-7 w-7 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-          <p className="text-sm font-medium">Opening Campus Incident Response AI...</p>
+          <p className="text-sm font-medium">Opening Campus Safety AI...</p>
         </div>
       </div>
     );
   }
 
-  if (!user) {
-    return (
-      <div className="min-h-screen flex flex-col lg:flex-row bg-background text-foreground">
-        {/* Charcoal Editorial Identity Column */}
-        <div className="lg:w-[46%] xl:w-[44%] bg-sidebar text-sidebar-foreground p-8 sm:p-12 lg:p-14 flex flex-col justify-between gap-10">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-sidebar-primary/20 border border-sidebar-primary/40 flex items-center justify-center text-sidebar-primary shrink-0">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="font-semibold text-base text-sidebar-accent-foreground tracking-tight">
-                Campus Incident Response AI
-              </div>
-              <div className="text-xs text-sidebar-muted">
-                Campus Safety Operations
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-6 max-w-md">
-            <h1 className="text-3xl sm:text-4xl font-bold text-sidebar-accent-foreground leading-[1.15] tracking-tight">
-              Coordinated incident response, built for calm clarity.
-            </h1>
-            <p className="text-sm sm:text-base text-sidebar-muted leading-relaxed">
-              Submit safety reports quickly, monitor active incidents by priority, and track every review decision in one unified workspace.
-            </p>
-            <div className="pt-2 space-y-4">
-              <div className="flex items-start gap-3">
-                <Activity className="h-4 w-4 text-sidebar-primary mt-0.5 shrink-0" />
-                <div className="text-sm">
-                  <div className="font-medium text-sidebar-accent-foreground">Priority-first triage</div>
-                  <div className="text-xs text-sidebar-muted mt-0.5">
-                    Active and high-severity reports surface immediately for review.
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <ClipboardCheck className="h-4 w-4 text-sidebar-primary mt-0.5 shrink-0" />
-                <div className="text-sm">
-                  <div className="font-medium text-sidebar-accent-foreground">Accountable oversight</div>
-                  <div className="text-xs text-sidebar-muted mt-0.5">
-                    Append-only audit records and human-in-the-loop review workflows.
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <Lock className="h-4 w-4 text-sidebar-primary mt-0.5 shrink-0" />
-                <div className="text-sm">
-                  <div className="font-medium text-sidebar-accent-foreground">Isolated reporter privacy</div>
-                  <div className="text-xs text-sidebar-muted mt-0.5">
-                    Anonymous reporting and restricted private storage for identity fields.
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="text-xs text-sidebar-muted">
-            Role-based access controls protect campus incident records.
-          </div>
-        </div>
-
-        {/* Warm Ivory Sign-In Surface */}
-        <div className="flex-1 flex items-center justify-center p-6 sm:p-10 lg:p-14">
-          <div className="max-w-md w-full bg-card border border-border rounded-2xl p-8 sm:p-10 shadow-card space-y-7">
-            <div className="space-y-2">
-              <h2 className="text-2xl font-bold text-foreground tracking-tight">
-                Sign in to your workspace
-              </h2>
-              <p className="text-sm text-muted-foreground leading-relaxed">
-                Select your access role to continue with Google authentication.
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <Button
-                type="button"
-                size="lg"
-                disabled={signingIn}
-                onClick={() => void handleSignIn("user")}
-                className="w-full"
-              >
-                <LogIn className="h-4 w-4" />
-                {signingIn && activeSignInRole === "user"
-                  ? "Signing in..."
-                  : "Continue as Student / Staff"}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="lg"
-                disabled={signingIn}
-                onClick={() => void handleSignIn("admin")}
-                className="w-full"
-              >
-                <Shield className="h-4 w-4 text-primary" />
-                {signingIn && activeSignInRole === "admin"
-                  ? "Signing in..."
-                  : "Continue as Administrator"}
-              </Button>
-            </div>
-
-            {authError && (
-              <div
-                role="alert"
-                className="p-3.5 rounded-lg border border-destructive/30 bg-destructive/8 text-destructive text-xs leading-relaxed"
-              >
-                {authError}
-              </div>
-            )}
-
-            <div className="pt-4 border-t border-border text-xs text-muted-foreground leading-relaxed">
-              Administrator sign-in verifies your Google account against authorized campus safety administrators before granting console access.
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const initials = getInitials(user.displayName, user.email);
+  const initials = getInitials(user?.displayName, user?.email);
 
   const renderDesktopNavItem = (item: {
     to: string;
@@ -295,6 +237,39 @@ export function AppLayout() {
 
     return link;
   };
+
+  const isAdminPathActive = location.pathname.startsWith("/admin");
+
+  const adminPanelButton = (
+    <button
+      type="button"
+      onClick={handleAdminClick}
+      aria-label={isAdmin ? "Admin Panel" : "Admin Panel (Administrator sign-in required)"}
+      className={cn(
+        "w-full flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 whitespace-nowrap",
+        sidebarCollapsed ? "justify-center h-10 w-10 mx-auto px-0" : "px-3 py-2.5",
+        isAdminPathActive
+          ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm"
+          : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+      )}
+    >
+      <Shield className="h-4 w-4 shrink-0" />
+      {!sidebarCollapsed && (
+        <>
+          <span className="truncate flex-1 text-left">Admin Panel</span>
+          {!isAdmin && (
+            <Lock
+              className={cn(
+                "h-3.5 w-3.5 shrink-0",
+                isAdminPathActive ? "text-sidebar-primary-foreground/85" : "text-sidebar-muted"
+              )}
+              aria-hidden="true"
+            />
+          )}
+        </>
+      )}
+    </button>
+  );
 
   return (
     <div className="min-h-screen flex bg-background text-foreground">
@@ -336,27 +311,32 @@ export function AppLayout() {
 
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Main navigation">
           {!sidebarCollapsed && (
-            <div className="px-3 pb-2 text-[11px] font-medium text-sidebar-muted">
+            <div className="px-3 pb-2 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
               Operations
             </div>
           )}
-          {NAV_ITEMS.map(renderDesktopNavItem)}
+          {OPERATIONS_NAV.map(renderDesktopNavItem)}
 
-          {isAdmin && (
-            <div className="pt-3 mt-3 border-t border-sidebar-border space-y-1">
-              {!sidebarCollapsed && (
-                <div className="px-3 pb-1 text-[11px] font-medium text-sidebar-muted">
-                  Administration
-                </div>
-              )}
-              {renderDesktopNavItem({
-                to: "/admin",
-                label: "Admin Panel",
-                icon: Shield,
-                end: false,
-              })}
-            </div>
-          )}
+          <div className="pt-4 mt-4 border-t border-sidebar-border space-y-1">
+            {!sidebarCollapsed && (
+              <div className="px-3 pb-2 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
+                Administration
+              </div>
+            )}
+
+            {sidebarCollapsed ? (
+              <Tooltip>
+                <TooltipTrigger asChild>{adminPanelButton}</TooltipTrigger>
+                <TooltipContent side="right">
+                  {isAdmin ? "Admin Panel" : "Admin Panel (Locked)"}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              adminPanelButton
+            )}
+
+            {isAdmin && ADMIN_EXTRA_NAV.map(renderDesktopNavItem)}
+          </div>
         </nav>
 
         <div className="p-3 border-t border-sidebar-border space-y-2">
@@ -379,29 +359,58 @@ export function AppLayout() {
             )}
           </button>
 
-          {!sidebarCollapsed && (
-            <div className="px-3 py-2 rounded-lg bg-sidebar-accent/60">
-              <div className="text-xs font-semibold text-sidebar-accent-foreground truncate">
-                {user.displayName || user.email}
-              </div>
-              <div className="text-[11px] text-sidebar-muted truncate mt-0.5">
-                {isAdmin ? "Safety Administrator" : "Student / Staff Member"}
-              </div>
-            </div>
-          )}
+          {isAdmin ? (
+            <>
+              {!sidebarCollapsed && (
+                <div className="px-3 py-2 rounded-lg bg-sidebar-accent/60">
+                  <div className="text-xs font-semibold text-sidebar-accent-foreground truncate">
+                    {user?.displayName || user?.email}
+                  </div>
+                  <div className="text-[11px] text-sidebar-muted truncate mt-0.5">
+                    Safety Administrator
+                  </div>
+                </div>
+              )}
 
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            aria-label="Sign out"
-            className={cn(
-              "w-full flex items-center gap-2.5 rounded-lg py-2 text-xs font-medium text-sidebar-foreground/80 hover:text-sidebar-accent-foreground hover:bg-sidebar-accent border border-sidebar-border transition-colors",
-              sidebarCollapsed ? "justify-center px-0" : "px-3 justify-center"
-            )}
-          >
-            <LogOut className="h-3.5 w-3.5 shrink-0" />
-            {!sidebarCollapsed && <span>Sign Out</span>}
-          </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                aria-label="Sign out"
+                className={cn(
+                  "w-full flex items-center gap-2.5 rounded-lg py-2 text-xs font-medium text-sidebar-foreground/80 hover:text-sidebar-accent-foreground hover:bg-sidebar-accent border border-sidebar-border transition-colors",
+                  sidebarCollapsed ? "justify-center px-0" : "px-3 justify-center"
+                )}
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                {!sidebarCollapsed && <span>Sign Out</span>}
+              </button>
+            </>
+          ) : (
+            user?.isAnonymous && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={endingGuest}
+                    onClick={() => void handleEndGuestSession()}
+                    aria-label="End guest session"
+                    className={cn(
+                      "w-full flex items-center gap-2.5 rounded-lg py-2 text-xs font-medium text-sidebar-muted hover:text-sidebar-accent-foreground hover:bg-sidebar-accent border border-sidebar-border/80 transition-colors disabled:opacity-50",
+                      sidebarCollapsed ? "justify-center px-0" : "px-3 justify-center"
+                    )}
+                  >
+                    <UserX className="h-3.5 w-3.5 shrink-0" />
+                    {!sidebarCollapsed && (
+                      <span>{endingGuest ? "Clearing..." : "End Guest Session"}</span>
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">
+                  Clear this browser&apos;s guest session (for shared computers)
+                </TooltipContent>
+              </Tooltip>
+            )
+          )}
         </div>
       </aside>
 
@@ -434,7 +443,10 @@ export function AppLayout() {
               </Button>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Mobile navigation">
-              {NAV_ITEMS.map((item) => {
+              <div className="px-3 pb-1.5 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
+                Operations
+              </div>
+              {OPERATIONS_NAV.map((item) => {
                 const Icon = item.icon;
                 return (
                   <NavLink
@@ -456,47 +468,76 @@ export function AppLayout() {
                   </NavLink>
                 );
               })}
-              {isAdmin && (
-                <>
-                  <Separator className="my-3 bg-sidebar-border" />
-                  <NavLink
-                    to="/admin"
-                    onClick={() => setMobileOpen(false)}
-                    className={({ isActive }) =>
-                      cn(
-                        "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
-                        isActive
-                          ? "bg-sidebar-primary text-sidebar-primary-foreground"
-                          : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                      )
-                    }
-                  >
-                    <Shield className="h-4 w-4 shrink-0" />
-                    <span>Admin Panel</span>
-                  </NavLink>
-                </>
-              )}
-            </nav>
-            <div className="p-4 border-t border-sidebar-border space-y-3">
-              <div className="text-xs">
-                <div className="font-semibold text-sidebar-accent-foreground truncate">
-                  {user.displayName || user.email}
-                </div>
-                <div className="text-sidebar-muted truncate mt-0.5">
-                  {isAdmin ? "Safety Administrator" : "Student / Staff Member"}
-                </div>
+
+              <Separator className="my-4 bg-sidebar-border" />
+              <div className="px-3 pb-1.5 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
+                Administration
               </div>
-              <Button
+
+              <button
                 type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleSignOut()}
-                className="w-full border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                onClick={handleAdminClick}
+                className={cn(
+                  "w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
+                  isAdminPathActive
+                    ? "bg-sidebar-primary text-sidebar-primary-foreground"
+                    : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                )}
               >
-                <LogOut className="h-3.5 w-3.5" />
-                Sign Out
-              </Button>
-            </div>
+                <Shield className="h-4 w-4 shrink-0" />
+                <span className="flex-1 text-left">Admin Panel</span>
+                {!isAdmin && (
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-sidebar-muted" aria-hidden="true" />
+                )}
+              </button>
+
+              {isAdmin &&
+                ADMIN_EXTRA_NAV.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      end={item.end}
+                      onClick={() => setMobileOpen(false)}
+                      className={({ isActive }) =>
+                        cn(
+                          "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors",
+                          isActive
+                            ? "bg-sidebar-primary text-sidebar-primary-foreground"
+                            : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                        )
+                      }
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </NavLink>
+                  );
+                })}
+            </nav>
+
+            {isAdmin && (
+              <div className="p-4 border-t border-sidebar-border space-y-3">
+                <div className="text-xs">
+                  <div className="font-semibold text-sidebar-accent-foreground truncate">
+                    {user?.displayName || user?.email}
+                  </div>
+                  <div className="text-sidebar-muted truncate mt-0.5">
+                    Safety Administrator
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleSignOut()}
+                  className="w-full border-sidebar-border bg-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign Out
+                </Button>
+              </div>
+            )}
           </aside>
         </div>
       )}
@@ -527,7 +568,6 @@ export function AppLayout() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Real Notification Center — backed by live Firestore active incidents */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -548,7 +588,7 @@ export function AppLayout() {
               <DropdownMenuContent align="end" className="w-80 max-w-[90vw] p-0 overflow-hidden">
                 <div className="px-4 py-3 border-b border-border flex items-center justify-between">
                   <span className="text-xs font-semibold text-foreground">
-                    Active Incidents
+                    {isAdmin ? "Active Incidents" : "My Open Reports"}
                   </span>
                   <span className="text-[11px] text-muted-foreground tabular-nums">
                     {activeAlerts.length} open
@@ -577,7 +617,7 @@ export function AppLayout() {
                   ))}
                   {activeAlerts.length === 0 && (
                     <div className="px-4 py-6 text-center text-xs text-muted-foreground">
-                      No open incidents right now.
+                      {isAdmin ? "No open incidents right now." : "You have no open reports."}
                     </div>
                   )}
                 </div>
@@ -586,7 +626,7 @@ export function AppLayout() {
                     to={isAdmin ? "/admin" : "/history"}
                     className="flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-primary hover:underline"
                   >
-                    {isAdmin ? "Open Admin Panel" : "View Incident History"}
+                    {isAdmin ? "Open Admin Panel" : "View My Reports"}
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
@@ -614,42 +654,193 @@ export function AppLayout() {
               </TooltipContent>
             </Tooltip>
 
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button type="button" variant="outline" size="sm" className="gap-2 pl-2 pr-2.5">
-                  <span className="h-6 w-6 rounded-md bg-beige text-beige-foreground text-[11px] font-bold flex items-center justify-center shrink-0">
-                    {initials}
-                  </span>
-                  <span className="hidden sm:inline max-w-[130px] truncate text-xs font-medium">
-                    {user.displayName || user.email?.split("@")[0] || "Account"}
-                  </span>
-                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            {isAdmin ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" size="sm" className="gap-2 pl-2 pr-2.5">
+                    <span className="h-6 w-6 rounded-md bg-beige text-beige-foreground text-[11px] font-bold flex items-center justify-center shrink-0">
+                      {initials}
+                    </span>
+                    <span className="hidden sm:inline max-w-[130px] truncate text-xs font-medium">
+                      {user?.displayName || user?.email?.split("@")[0] || "Admin"}
+                    </span>
+                    <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <div className="px-3 py-2 text-xs">
+                    <div className="font-semibold text-foreground truncate">
+                      {user?.displayName || "Safety Administrator"}
+                    </div>
+                    <div className="text-muted-foreground truncate">{user?.email}</div>
+                    <div className="text-[11px] text-primary font-medium mt-1">
+                      Safety Administrator
+                    </div>
+                  </div>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => void handleSignOut()}>
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sign Out
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              location.pathname !== "/report" && (
+                <Button asChild size="sm" className="hidden sm:inline-flex">
+                  <Link to="/report">
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    Report Incident
+                  </Link>
                 </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <div className="px-3 py-2 text-xs">
-                  <div className="font-semibold text-foreground truncate">
-                    {user.displayName || "Campus Member"}
-                  </div>
-                  <div className="text-muted-foreground truncate">{user.email}</div>
-                  <div className="text-[11px] text-primary font-medium mt-1">
-                    {isAdmin ? "Safety Administrator" : "Student / Staff"}
-                  </div>
-                </div>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => void handleSignOut()}>
-                  <LogOut className="h-3.5 w-3.5" />
-                  Sign Out
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+              )
+            )}
           </div>
         </header>
+
+        {!user?.uid &&
+          sessionShortError &&
+          location.pathname !== "/report" &&
+          location.pathname !== "/history" && (
+            <div className="border-b border-warning/30 bg-warning/8 px-4 sm:px-6 lg:px-8 py-2">
+              <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="h-3.5 w-3.5 text-[#8C5B12] dark:text-[#F2C882] shrink-0" />
+                  <span className="truncate">{sessionShortError}</span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={retryingSession}
+                  onClick={() => void retryAnonymousSession()}
+                  className="h-7 px-2.5 text-[11px] shrink-0"
+                >
+                  {retryingSession ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  {retryingSession ? "Retrying..." : "Retry Session"}
+                </Button>
+              </div>
+            </div>
+          )}
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto animate-fade-in">
           <Outlet />
         </main>
       </div>
+
+      {/* Email/Password Admin-Only Login Dialog (no self-registration) */}
+      <Dialog
+        open={adminDialogOpen}
+        onOpenChange={(open) => {
+          if (!open) handleCloseAdminDialog();
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <div className="h-10 w-10 rounded-xl bg-beige border border-border flex items-center justify-center text-primary mb-2">
+              <Shield className="h-5 w-5" />
+            </div>
+            <DialogTitle className="text-xl">Administrator Login</DialogTitle>
+            <DialogDescription>
+              Sign in with the single authorized administrator email and password. Public visitors do not need an account to report incidents.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={(e) => void handleAdminSignIn(e)} className="p-6 pt-2 space-y-4">
+            {authError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-lg border border-destructive/30 bg-destructive/8 text-destructive text-xs leading-relaxed"
+              >
+                {authError}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="admin-email" className="text-xs font-medium text-foreground">
+                Administrator Email
+              </Label>
+              <Input
+                id="admin-email"
+                type="email"
+                autoComplete="username"
+                required
+                value={adminEmail}
+                onChange={(e) => {
+                  setAdminEmail(e.target.value);
+                  if (authError) clearAuthError();
+                }}
+                placeholder="admin@campus.edu"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="admin-password" className="text-xs font-medium text-foreground">
+                Password
+              </Label>
+              <div className="relative">
+                <Input
+                  id="admin-password"
+                  type={showAdminPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  required
+                  value={adminPassword}
+                  onChange={(e) => {
+                    setAdminPassword(e.target.value);
+                    if (authError) clearAuthError();
+                  }}
+                  placeholder="Enter administrator password"
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminPassword((v) => !v)}
+                  aria-label={showAdminPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  {showAdminPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <Button
+              type="submit"
+              size="lg"
+              disabled={signingIn}
+              className="w-full"
+            >
+              {signingIn ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-4 w-4" />
+              )}
+              {signingIn ? "Verifying administrator..." : "Sign In to Admin Panel"}
+            </Button>
+
+            <div className="flex items-center justify-between pt-2 border-t border-border">
+              <span className="text-[11px] text-muted-foreground">
+                Email, verification &amp; custom claim enforced
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleCloseAdminDialog}
+                className="text-xs"
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

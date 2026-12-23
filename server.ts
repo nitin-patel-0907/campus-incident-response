@@ -1,6 +1,7 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
+import crypto from 'crypto';
 import path from 'path';
 import multer from 'multer';
 import { GoogleGenAI } from '@google/genai';
@@ -30,6 +31,91 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
 });
+
+function createRateLimiter(options: { windowMs: number; max: number; label: string }) {
+  const hits = new Map<string, number[]>();
+  const cleanupInterval = setInterval(() => {
+    const cutoff = Date.now() - options.windowMs;
+    for (const [key, timestamps] of hits.entries()) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) {
+        hits.delete(key);
+      } else {
+        hits.set(key, active);
+      }
+    }
+  }, options.windowMs);
+  if (typeof cleanupInterval.unref === 'function') {
+    cleanupInterval.unref();
+  }
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - options.windowMs;
+    const recent = (hits.get(key) || []).filter((ts) => ts > cutoff);
+
+    if (recent.length >= options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((recent[0] + options.windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        error: `Too many ${options.label} requests. Please try again in ${retryAfterSec} seconds.`,
+      });
+    }
+
+    recent.push(now);
+    hits.set(key, recent);
+    next();
+  };
+}
+
+const classifyRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  label: 'incident classification',
+});
+
+const imageRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 12,
+  label: 'image analysis',
+});
+
+const trackingRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  label: 'report tracking',
+});
+
+const VALID_INCIDENT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function normalizeTrackingCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/^TRK-?/i, '')
+    .replace(/[\s-]+/g, '');
+}
+
+export function verifyTrackingCodeHash(
+  providedCode: string,
+  saltHex: string,
+  expectedHashHex: string
+): boolean {
+  if (!/^[a-f0-9]{32}$/.test(saltHex) || !/^[a-f0-9]{64}$/.test(expectedHashHex)) {
+    return false;
+  }
+  const normalized = normalizeTrackingCode(providedCode);
+  if (!normalized || normalized.length > 64) return false;
+  const computedHex = crypto
+    .createHash('sha256')
+    .update(`${saltHex.toLowerCase()}:${normalized}`)
+    .digest('hex');
+  const computedBuf = Buffer.from(computedHex, 'hex');
+  const expectedBuf = Buffer.from(expectedHashHex.toLowerCase(), 'hex');
+  if (computedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(computedBuf, expectedBuf);
+}
 
 const CLASSIFY_RESPONSE_SCHEMA = {
   type: 'object',
@@ -84,6 +170,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
+  app.set('trust proxy', 1);
   app.use(cors());
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
@@ -95,11 +182,40 @@ async function startServer() {
       timestamp: new Date().toISOString(),
       version: '1.0.0',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      trackingLookupConfigured: false,
+    });
+  });
+
+  // Cross-device report tracking verification (strictly backend-only; never reads Firestore with public rules).
+  app.post('/api/v1/tracking/lookup', trackingRateLimit, (req: Request, res: Response) => {
+    const incidentId = typeof req.body?.incidentId === 'string' ? req.body.incidentId.trim() : '';
+    const trackingCode = typeof req.body?.trackingCode === 'string' ? req.body.trackingCode.trim() : '';
+
+    if (!VALID_INCIDENT_ID_RE.test(incidentId)) {
+      return res.status(400).json({
+        error: 'Enter a valid incident reference number.',
+      });
+    }
+
+    const normalizedCode = normalizeTrackingCode(trackingCode);
+    if (normalizedCode.length < 8 || normalizedCode.length > 64) {
+      return res.status(400).json({
+        error: 'Enter a valid private tracking code.',
+      });
+    }
+
+    // Server-side Firestore Admin SDK access requires a user-owned GCP/Firebase project
+    // with IAM permissions (e.g. roles/datastore.viewer) or a deployed Cloud Function.
+    // Do NOT bypass firestore.rules or return mock report data.
+    return res.status(503).json({
+      configured: false,
+      error:
+        'Cross-device tracking lookup requires connecting a trusted backend (Cloud Function or upgraded Firebase project with Admin SDK IAM access) to verify hashed credentials in /incidentTracking. Same-browser tracking remains available right below in My Submitted Reports.',
     });
   });
 
   // 1. Real Gemini incident classification with honest heuristic fallback
-  app.post('/api/v1/ai/classify-incident', async (req: Request, res: Response) => {
+  app.post('/api/v1/ai/classify-incident', classifyRateLimit, async (req: Request, res: Response) => {
     const rawReport = typeof req.body?.reportText === 'string' ? req.body.reportText : '';
     const reportText = clampStr(rawReport, BLUEPRINT_LIMITS.descriptionMax);
 
@@ -175,7 +291,7 @@ async function startServer() {
   });
 
   // 2. Real Gemini multimodal image analysis with honest heuristic fallback
-  app.post('/api/v1/ai/analyze-image', upload.single('file'), async (req: Request, res: Response) => {
+  app.post('/api/v1/ai/analyze-image', imageRateLimit, upload.single('file'), async (req: Request, res: Response) => {
     const file = req.file;
     if (!file) {
       return res.status(400).json({ error: 'No image file uploaded' });

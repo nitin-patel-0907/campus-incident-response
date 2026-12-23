@@ -1,6 +1,9 @@
-import { Suspense, lazy } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Suspense, lazy, type ReactNode } from "react";
+import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
+import { Lock, ArrowLeft } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
+import { useAuth } from "@/components/FirebaseProvider";
+import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -28,6 +31,52 @@ function RouteFallback() {
   );
 }
 
+function AdminRoute({
+  children,
+  title,
+  description,
+}: {
+  children: ReactNode;
+  title: string;
+  description: string;
+}) {
+  const { authReady, isAdmin, openAdminDialog } = useAuth();
+
+  if (!authReady) {
+    return <RouteFallback />;
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-lg mx-auto py-12 sm:py-20">
+        <div className="bg-card border border-border rounded-2xl p-8 shadow-card text-center space-y-5">
+          <div className="h-12 w-12 mx-auto rounded-xl bg-beige border border-border flex items-center justify-center text-primary">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-bold text-foreground tracking-tight">{title}</h2>
+            <p className="text-sm text-muted-foreground leading-relaxed">{description}</p>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-1">
+            <Button type="button" onClick={openAdminDialog}>
+              <Lock className="h-4 w-4" />
+              Administrator Sign In
+            </Button>
+            <Button asChild variant="outline">
+              <Link to="/">
+                <ArrowLeft className="h-4 w-4" />
+                Back to Command Center
+              </Link>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+}
+
 export default function App() {
   return (
     <TooltipProvider delayDuration={200}>
@@ -35,12 +84,46 @@ export default function App() {
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route element={<AppLayout />}>
+              {/* Public emergency-ready routes backed by silent anonymous Firebase auth */}
               <Route path="/" element={<DashboardPage />} />
               <Route path="/report" element={<ReportIncidentPage />} />
               <Route path="/history" element={<IncidentHistoryPage />} />
-              <Route path="/review" element={<HumanReviewPage />} />
-              <Route path="/insights" element={<InsightsPage />} />
-              <Route path="/admin" element={<AdminPanelPage />} />
+
+              {/* Administrator-only routes enforced in both UI and Firestore security rules */}
+              <Route
+                path="/admin"
+                element={
+                  <AdminRoute
+                    title="Administrator Access Required"
+                    description="Sign in with the authorized administrator email and password to manage campus incident records."
+                  >
+                    <AdminPanelPage />
+                  </AdminRoute>
+                }
+              />
+              <Route
+                path="/review"
+                element={
+                  <AdminRoute
+                    title="Human Review Queue"
+                    description="Access to the campus-wide human review queue is restricted to the authorized safety administrator."
+                  >
+                    <HumanReviewPage />
+                  </AdminRoute>
+                }
+              />
+              <Route
+                path="/insights"
+                element={
+                  <AdminRoute
+                    title="Insights & Analytics"
+                    description="Campus-wide trends and operational intelligence are restricted to the authorized safety administrator."
+                  >
+                    <InsightsPage />
+                  </AdminRoute>
+                }
+              />
+
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>
