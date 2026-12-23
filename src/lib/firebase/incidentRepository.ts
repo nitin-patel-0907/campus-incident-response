@@ -1,4 +1,5 @@
 import {
+  Timestamp,
   type DocumentData,
   type QueryConstraint,
   type QueryDocumentSnapshot,
@@ -44,11 +45,57 @@ import {
   type ReporterRole,
 } from "@/lib/validation/incidentEngine";
 
+const OPEN_REVIEW_STATUSES = ["pending", "in_review", "awaiting_info", "escalated"] as const;
+
 function buildScopedIncidentQueryBase(params: { uid: string; isAdmin: boolean }) {
   const activeDb = getFirestoreForRole(params.isAdmin);
   return params.isAdmin
     ? query(collection(activeDb, "incidents"))
     : query(collection(activeDb, "incidents"), where("ownerId", "==", params.uid));
+}
+
+export function computeKpiCountsFromTotalsAndSamples(params: {
+  rawTotals: {
+    total: number;
+    pending: number;
+    highCritical: number;
+    underHumanReview: number;
+    resolved: number;
+    spam: number;
+  };
+  sampleBreakdown: {
+    total: number;
+    pending: number;
+    highCritical: number;
+    openReview: number;
+    resolved: number;
+    spam: number;
+  };
+  includeSampleData: boolean;
+}): AdminKpiCounts {
+  const { rawTotals, sampleBreakdown, includeSampleData } = params;
+  if (includeSampleData) {
+    return {
+      totalComplaints: rawTotals.total,
+      pendingComplaints: rawTotals.pending,
+      highCriticalComplaints: rawTotals.highCritical,
+      underHumanReview: rawTotals.underHumanReview,
+      resolvedComplaints: rawTotals.resolved,
+      spamComplaints: rawTotals.spam,
+      sampleComplaintsCount: sampleBreakdown.total,
+      includeSampleData: true,
+    };
+  }
+  return {
+    totalComplaints: Math.max(0, rawTotals.total - sampleBreakdown.total),
+    pendingComplaints: Math.max(0, rawTotals.pending - sampleBreakdown.pending),
+    highCriticalComplaints: Math.max(0, rawTotals.highCritical - sampleBreakdown.highCritical),
+    underHumanReview: Math.max(0, rawTotals.underHumanReview - sampleBreakdown.openReview),
+    resolvedComplaints: Math.max(0, rawTotals.resolved - sampleBreakdown.resolved),
+    spamComplaints: Math.max(0, rawTotals.spam - sampleBreakdown.spam),
+    sampleComplaintsCount: sampleBreakdown.total,
+    includeSampleData: false,
+  };
 }
 
 /**
@@ -66,35 +113,91 @@ export async function fetchIncidentTotalCount(params: {
   }
 }
 
+export async function fetchAdminCollectionCounts(): Promise<{
+  incidents: number;
+  reviewQueue: number;
+  auditLogs: number;
+  sampleIncidents: number;
+}> {
+  const activeDb = getAdminDb();
+  try {
+    const [incSnap, revSnap, auditSnap, sampleSnap] = await Promise.all([
+      getCountFromServer(collection(activeDb, "incidents")),
+      getCountFromServer(collection(activeDb, "reviewQueue")),
+      getCountFromServer(collection(activeDb, "auditLogs")),
+      getCountFromServer(query(collection(activeDb, "incidents"), where("isSampleData", "==", true))),
+    ]);
+    return {
+      incidents: incSnap.data().count,
+      reviewQueue: revSnap.data().count,
+      auditLogs: auditSnap.data().count,
+      sampleIncidents: sampleSnap.data().count,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, "incidents");
+  }
+}
+
 /**
- * Runs exact Firestore aggregation counts for Admin Panel KPI cards.
+ * Runs exact Firestore aggregation counts for Administrator Panel and Dashboard KPIs.
+ * Because Firestore `where("isSampleData", "!=", true)` omits documents without the field,
+ * we subtract exact `isSampleData == true` counts when includeSampleData is false.
  * Propagates errors instead of swallowing them as zeroes.
  */
-export async function fetchAdminKpiCounts(): Promise<AdminKpiCounts> {
+export async function fetchAdminKpiCounts(options?: {
+  includeSampleData?: boolean;
+}): Promise<AdminKpiCounts> {
+  const includeSampleData = Boolean(options?.includeSampleData);
   const activeDb = getAdminDb();
   const incCol = collection(activeDb, "incidents");
   const revCol = collection(activeDb, "reviewQueue");
   try {
-    const [totalSnap, pendingSnap, highCritSnap, reviewSnap, resolvedSnap, spamSnap] =
+    const [totalSnap, pendingSnap, highCritSnap, reviewSnap, resolvedSnap, spamSnap, sampleDocsSnap] =
       await Promise.all([
         getCountFromServer(query(incCol)),
         getCountFromServer(query(incCol, where("status", "in", ["unresolved", "in_progress"]))),
         getCountFromServer(query(incCol, where("severity", "in", ["high", "critical"]))),
         getCountFromServer(
-          query(revCol, where("status", "in", ["pending", "in_review", "awaiting_info", "escalated"]))
+          query(revCol, where("status", "in", [...OPEN_REVIEW_STATUSES]))
         ),
         getCountFromServer(query(incCol, where("status", "==", "resolved"))),
         getCountFromServer(query(incCol, where("status", "==", "spam"))),
+        getDocs(query(incCol, where("isSampleData", "==", true))),
       ]);
 
-    return {
-      totalComplaints: totalSnap.data().count,
-      pendingComplaints: pendingSnap.data().count,
-      highCriticalComplaints: highCritSnap.data().count,
-      underHumanReview: reviewSnap.data().count,
-      resolvedComplaints: resolvedSnap.data().count,
-      spamComplaints: spamSnap.data().count,
-    };
+    const sampleDocs = sampleDocsSnap.docs.map((d) => mapIncident(d.id, d.data()));
+    let sampleOpenReview = 0;
+
+    if (!includeSampleData && sampleDocs.length > 0) {
+      const reviewChecks = await Promise.all(
+        sampleDocs.map((item) => getDoc(doc(activeDb, "reviewQueue", item.id)))
+      );
+      sampleOpenReview = reviewChecks.filter((snap) => {
+        if (!snap.exists()) return false;
+        const st = String(snap.data().status || "");
+        return (OPEN_REVIEW_STATUSES as readonly string[]).includes(st);
+      }).length;
+    }
+
+    return computeKpiCountsFromTotalsAndSamples({
+      rawTotals: {
+        total: totalSnap.data().count,
+        pending: pendingSnap.data().count,
+        highCritical: highCritSnap.data().count,
+        underHumanReview: reviewSnap.data().count,
+        resolved: resolvedSnap.data().count,
+        spam: spamSnap.data().count,
+      },
+      sampleBreakdown: {
+        total: sampleDocs.length,
+        pending: sampleDocs.filter((d) => d.status === "unresolved" || d.status === "in_progress").length,
+        highCritical: sampleDocs.filter((d) => d.severity === "high" || d.severity === "critical").length,
+        openReview: sampleOpenReview,
+        resolved: sampleDocs.filter((d) => d.status === "resolved").length,
+        spam: sampleDocs.filter((d) => d.status === "spam").length,
+      },
+      includeSampleData,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, "incidents");
   }
@@ -175,61 +278,127 @@ export function applyClientIncidentFilters(
   return { filtered, sampleExcludedCount };
 }
 
+function buildIstRangeConstraints(filters?: IncidentQueryFilters): {
+  constraints: QueryConstraint[];
+  applied: string[];
+  hasDateBounds: boolean;
+} {
+  const constraints: QueryConstraint[] = [];
+  const applied: string[] = [];
+  let hasDateBounds = false;
+
+  if (filters?.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateFrom)) {
+    const start = new Date(`${filters.dateFrom}T00:00:00+05:30`);
+    if (!Number.isNaN(start.getTime())) {
+      constraints.push(where("createdAt", ">=", Timestamp.fromDate(start)));
+      applied.push(`dateFrom:${filters.dateFrom}`);
+      hasDateBounds = true;
+    }
+  }
+  if (filters?.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateTo)) {
+    const end = new Date(`${filters.dateTo}T23:59:59.999+05:30`);
+    if (!Number.isNaN(end.getTime())) {
+      constraints.push(where("createdAt", "<=", Timestamp.fromDate(end)));
+      applied.push(`dateTo:${filters.dateTo}`);
+      hasDateBounds = true;
+    }
+  }
+
+  return { constraints, applied, hasDateBounds };
+}
+
 /**
- * Fetches all matching complaints across Firestore pages (no 250-record cap).
- * Used for complete Insights analytics and full-database CSV export.
- * Explicitly reports truncation if `maxRecords` ceiling is reached.
+ * Fetches all matching complaints across Firestore pages using cursor pagination.
+ * Applies IST date-range bounds and equality filters directly in Firestore queries.
+ * By default there is NO 5,000-record ceiling; pass `maxRecords` only if an explicit cap is desired.
  */
 export async function fetchAllMatchingIncidents(params: {
   uid: string;
   isAdmin: boolean;
   filters?: IncidentQueryFilters;
-  maxRecords?: number;
+  maxRecords?: number | null;
   batchSize?: number;
 }): Promise<FullIncidentsFetchResult> {
   const path = "incidents";
   const activeDb = getFirestoreForRole(params.isAdmin);
-  const maxRecords = Math.max(100, Math.min(params.maxRecords ?? 5000, 10000));
-  const batchSize = Math.max(50, Math.min(params.batchSize ?? 200, 500));
+  const maxRecords =
+    typeof params.maxRecords === "number" && Number.isFinite(params.maxRecords) && params.maxRecords > 0
+      ? Math.round(params.maxRecords)
+      : null;
+  const batchSize = Math.max(50, Math.min(params.batchSize ?? 250, 500));
   const filters = params.filters;
+  const istRange = buildIstRangeConstraints(filters);
 
-  const buildServerConstraints = (useFilterConstraints: boolean): QueryConstraint[] => {
+  const buildServerConstraints = (mode: "full" | "single" | "date_only"): {
+    constraints: QueryConstraint[];
+    applied: string[];
+    dateFiltered: boolean;
+  } => {
     const constraints: QueryConstraint[] = [];
+    const applied: string[] = [];
+
     if (!params.isAdmin) {
       constraints.push(where("ownerId", "==", params.uid));
-    } else if (useFilterConstraints) {
-      // Apply at most one equality filter server-side to minimize composite index requirements.
+      applied.push("ownerId");
+    } else if (mode === "full") {
       if (filters?.status && filters.status !== "all") {
         constraints.push(where("status", "==", filters.status));
+        applied.push(`status:${filters.status}`);
+      }
+      if (filters?.severity && filters.severity !== "all") {
+        constraints.push(where("severity", "==", filters.severity));
+        applied.push(`severity:${filters.severity}`);
+      }
+      if (filters?.incidentType && filters.incidentType !== "all") {
+        constraints.push(where("incidentType", "==", filters.incidentType));
+        applied.push(`category:${filters.incidentType}`);
+      }
+      if (filters?.location && filters.location !== "all") {
+        constraints.push(where("location", "==", filters.location));
+        applied.push(`location:${filters.location}`);
+      }
+    } else if (mode === "single") {
+      if (filters?.status && filters.status !== "all") {
+        constraints.push(where("status", "==", filters.status));
+        applied.push(`status:${filters.status}`);
       } else if (filters?.severity && filters.severity !== "all") {
         constraints.push(where("severity", "==", filters.severity));
+        applied.push(`severity:${filters.severity}`);
       } else if (filters?.incidentType && filters.incidentType !== "all") {
         constraints.push(where("incidentType", "==", filters.incidentType));
+        applied.push(`category:${filters.incidentType}`);
       } else if (filters?.location && filters.location !== "all") {
         constraints.push(where("location", "==", filters.location));
+        applied.push(`location:${filters.location}`);
       }
     }
+
+    if (istRange.hasDateBounds) {
+      constraints.push(...istRange.constraints);
+      applied.push(...istRange.applied);
+    }
+
     constraints.push(orderBy("createdAt", "desc"));
-    return constraints;
+    return { constraints, applied, dateFiltered: istRange.hasDateBounds };
   };
 
-  const scan = async (useFilterConstraints: boolean) => {
+  const scan = async (mode: "full" | "single" | "date_only") => {
     const collected: FirestoreIncidentRecord[] = [];
     let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
     let hasMore = true;
     let truncated = false;
-    const baseConstraints = buildServerConstraints(useFilterConstraints);
+    const { constraints, applied, dateFiltered } = buildServerConstraints(mode);
 
     while (hasMore) {
-      const remaining = maxRecords - collected.length;
-      if (remaining <= 0) {
+      const stepLimit =
+        maxRecords !== null ? Math.min(batchSize, maxRecords - collected.length) : batchSize;
+      if (maxRecords !== null && stepLimit <= 0) {
         truncated = true;
         break;
       }
-      const stepLimit = Math.min(batchSize, remaining);
       const q = cursor
-        ? query(collection(activeDb, path), ...baseConstraints, startAfter(cursor), limit(stepLimit))
-        : query(collection(activeDb, path), ...baseConstraints, limit(stepLimit));
+        ? query(collection(activeDb, path), ...constraints, startAfter(cursor), limit(stepLimit))
+        : query(collection(activeDb, path), ...constraints, limit(stepLimit));
       const snap = await getDocs(q);
       if (snap.empty) {
         hasMore = false;
@@ -241,49 +410,96 @@ export async function fetchAllMatchingIncidents(params: {
       cursor = snap.docs[snap.docs.length - 1];
       if (snap.docs.length < stepLimit) {
         hasMore = false;
-      } else if (collected.length >= maxRecords) {
+      } else if (maxRecords !== null && collected.length >= maxRecords) {
         truncated = true;
         break;
       }
     }
-    return { collected, truncated };
+    return { collected, truncated, applied, dateFiltered };
   };
 
   try {
     let indexFallbackUsed = false;
     let rawRows: FirestoreIncidentRecord[] = [];
     let truncated = false;
+    let appliedConstraints: string[] = [];
+    let serverDateFiltered = false;
 
-    try {
-      const result = await scan(true);
-      rawRows = result.collected;
-      truncated = result.truncated;
-    } catch (indexErr) {
-      if (isMissingIndexError(indexErr)) {
-        indexFallbackUsed = true;
-        if (params.isAdmin) {
-          console.warn(
-            "Composite index missing for filtered admin query; falling back to ordered scan with client refinement. Deploy firebase/firestore.indexes.json for faster DB-side filtering."
-          );
-          const result = await scan(false);
-          rawRows = result.collected;
-          truncated = result.truncated;
-        } else {
-          const snap = await getDocs(
-            query(collection(activeDb, path), where("ownerId", "==", params.uid), limit(maxRecords))
-          );
-          rawRows = snap.docs.map((d) => mapIncident(d.id, d.data()));
-          truncated = snap.docs.length === maxRecords;
+    const tryModes: Array<"full" | "single" | "date_only"> = params.isAdmin
+      ? ["full", "single", "date_only"]
+      : ["date_only"];
+
+    let succeeded = false;
+    let lastIndexError: unknown = null;
+
+    for (let i = 0; i < tryModes.length; i++) {
+      const mode = tryModes[i];
+      try {
+        const result = await scan(mode);
+        rawRows = result.collected;
+        truncated = result.truncated;
+        appliedConstraints = result.applied;
+        serverDateFiltered = result.dateFiltered;
+        if (i > 0) indexFallbackUsed = true;
+        succeeded = true;
+        break;
+      } catch (indexErr) {
+        if (isMissingIndexError(indexErr)) {
+          lastIndexError = indexErr;
+          continue;
         }
-      } else {
         throw indexErr;
       }
     }
 
-    const totalDatabaseCount = await fetchIncidentTotalCount({
-      uid: params.uid,
-      isAdmin: params.isAdmin,
-    });
+    if (!succeeded) {
+      indexFallbackUsed = true;
+      if (!params.isAdmin && isMissingIndexError(lastIndexError)) {
+        const ownerRows: FirestoreIncidentRecord[] = [];
+        let ownerCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+        while (true) {
+          const stepLimit =
+            maxRecords !== null ? Math.min(batchSize, maxRecords - ownerRows.length) : batchSize;
+          if (maxRecords !== null && stepLimit <= 0) {
+            truncated = true;
+            break;
+          }
+          const q = ownerCursor
+            ? query(
+                collection(activeDb, path),
+                where("ownerId", "==", params.uid),
+                startAfter(ownerCursor),
+                limit(stepLimit)
+              )
+            : query(collection(activeDb, path), where("ownerId", "==", params.uid), limit(stepLimit));
+          const snap = await getDocs(q);
+          if (snap.empty) break;
+          for (const d of snap.docs) {
+            ownerRows.push(mapIncident(d.id, d.data()));
+          }
+          ownerCursor = snap.docs[snap.docs.length - 1];
+          if (snap.docs.length < stepLimit) break;
+          if (maxRecords !== null && ownerRows.length >= maxRecords) {
+            truncated = true;
+            break;
+          }
+        }
+        rawRows = ownerRows;
+        appliedConstraints = ["ownerId"];
+        serverDateFiltered = false;
+      } else {
+        throw lastIndexError;
+      }
+    }
+
+    const [totalDatabaseCount, sampleCountSnap] = await Promise.all([
+      fetchIncidentTotalCount({ uid: params.uid, isAdmin: params.isAdmin }),
+      params.isAdmin
+        ? getCountFromServer(query(collection(activeDb, path), where("isSampleData", "==", true)))
+        : Promise.resolve(null),
+    ]);
+
+    const sampleDatabaseCount = sampleCountSnap ? sampleCountSnap.data().count : 0;
 
     rawRows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     const { filtered, sampleExcludedCount } = applyClientIncidentFilters(rawRows, filters);
@@ -291,9 +507,12 @@ export async function fetchAllMatchingIncidents(params: {
     return {
       rows: filtered,
       totalDatabaseCount: Math.max(totalDatabaseCount, rawRows.length),
+      sampleDatabaseCount,
       sampleExcludedCount,
       truncated,
       indexFallbackUsed,
+      serverDateFiltered,
+      serverConstraintsApplied: appliedConstraints,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);

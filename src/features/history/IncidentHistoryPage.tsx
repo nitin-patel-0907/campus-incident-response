@@ -309,7 +309,7 @@ export default function IncidentHistoryPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            {isAdmin ? "Complaint History" : "My Complaints"}
+            {isAdmin ? "Complaint Register" : "My Complaints"}
           </h2>
           <p className="text-sm text-muted-foreground">
             {isAdmin
@@ -335,7 +335,7 @@ export default function IncidentHistoryPage() {
             <Button asChild size="sm" className="min-h-[44px] sm:min-h-[36px]">
               <Link to="/report">
                 <FilePlus2 className="h-4 w-4" />
-                New Report
+                Submit a Complaint
               </Link>
             </Button>
           </div>
@@ -598,7 +598,7 @@ export default function IncidentHistoryPage() {
                       <Button asChild size="sm">
                         <Link to="/report">
                           <FilePlus2 className="h-3.5 w-3.5" />
-                          Report Incident
+                          Submit a Complaint
                         </Link>
                       </Button>
                     )}
@@ -656,7 +656,7 @@ export default function IncidentHistoryPage() {
                 <Button asChild size="sm" className="min-h-[44px]">
                   <Link to="/report">
                     <FilePlus2 className="h-3.5 w-3.5" />
-                    Report Incident
+                    Submit a Complaint
                   </Link>
                 </Button>
               )}

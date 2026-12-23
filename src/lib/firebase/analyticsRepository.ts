@@ -15,7 +15,6 @@ import {
   computeMedian,
   formatShortDate,
   toIstDateKey,
-  toLocalDateKey,
 } from "@/lib/utils/cn";
 import { getSuggestedActions } from "@/lib/validation/incidentEngine";
 
@@ -71,6 +70,9 @@ export interface InsightsAnalyticsResult {
     is_truncated: boolean;
     index_fallback_used: boolean;
     include_sample_data: boolean;
+    server_date_filtered: boolean;
+    server_constraints_applied: string[];
+    sample_database_count: number;
   };
   safeguards: Array<{ label: string; description: string }>;
 }
@@ -134,13 +136,14 @@ export function buildDashboardAnalyticsFromIncidents(
   }
 
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const today = new Date();
+  const todayIstKey = toIstDateKey(new Date());
+  const [ty, tm, td] = todayIstKey.split("-").map(Number);
   const timeSeries = Array.from({ length: 7 }, (_, idx) => {
-    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (6 - idx));
-    const dayKey = toLocalDateKey(d);
-    const matching = active.filter((i) => toLocalDateKey(i.createdAt) === dayKey);
+    const d = new Date(Date.UTC(ty, (tm || 1) - 1, (td || 1) - (6 - idx)));
+    const dayKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    const matching = active.filter((i) => toIstDateKey(i.createdAt) === dayKey);
     return {
-      name: days[d.getDay()],
+      name: days[d.getUTCDay()],
       date: dayKey,
       incidents: matching.length,
       resolved: matching.filter((i) => i.status === "resolved").length,
@@ -241,10 +244,13 @@ export async function fetchDashboardAnalyticsFromFirestore(params: {
 export function buildInsightsFromIncidents(params: {
   rows: FirestoreIncidentRecord[];
   totalDatabaseCount: number;
+  sampleDatabaseCount?: number;
   sampleExcludedCount: number;
   truncated: boolean;
   indexFallbackUsed: boolean;
   includeSampleData: boolean;
+  serverDateFiltered?: boolean;
+  serverConstraintsApplied?: string[];
   dateFrom?: string;
   dateTo?: string;
   nowMs?: number;
@@ -471,6 +477,9 @@ export function buildInsightsFromIncidents(params: {
       is_truncated: params.truncated,
       index_fallback_used: params.indexFallbackUsed,
       include_sample_data: params.includeSampleData,
+      server_date_filtered: Boolean(params.serverDateFiltered),
+      server_constraints_applied: params.serverConstraintsApplied || [],
+      sample_database_count: params.sampleDatabaseCount ?? params.sampleExcludedCount,
     },
     safeguards: [
       {
@@ -501,22 +510,25 @@ export async function fetchInsightsFromFirestore(params: {
   uid: string;
   isAdmin: boolean;
   filters?: IncidentQueryFilters;
-  maxRecords?: number;
+  maxRecords?: number | null;
 }): Promise<InsightsAnalyticsResult> {
   const result = await fetchAllMatchingIncidents({
     uid: params.uid,
     isAdmin: params.isAdmin,
     filters: params.filters,
-    maxRecords: params.maxRecords ?? 5000,
+    maxRecords: params.maxRecords ?? null,
   });
 
   return buildInsightsFromIncidents({
     rows: result.rows,
     totalDatabaseCount: result.totalDatabaseCount,
+    sampleDatabaseCount: result.sampleDatabaseCount,
     sampleExcludedCount: result.sampleExcludedCount,
     truncated: result.truncated,
     indexFallbackUsed: result.indexFallbackUsed,
     includeSampleData: Boolean(params.filters?.includeSampleData),
+    serverDateFiltered: result.serverDateFiltered,
+    serverConstraintsApplied: result.serverConstraintsApplied,
     dateFrom: params.filters?.dateFrom,
     dateTo: params.filters?.dateTo,
   });

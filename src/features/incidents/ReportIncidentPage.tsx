@@ -45,11 +45,11 @@ export default function ReportIncidentPage() {
     <div className="space-y-6">
       <div className="space-y-1">
         <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-          Report an Incident
+          Submit a Complaint
         </h2>
         <p className="text-sm text-muted-foreground">
-          No account needed. Identified reporting is selected by default, or switch to anonymous at
-          any time.
+          No account required. Identified reporting is selected by default, or switch to anonymous
+          at any time.
         </p>
       </div>
 

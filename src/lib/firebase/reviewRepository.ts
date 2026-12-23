@@ -1,9 +1,11 @@
 import {
   type DocumentData,
+  type QueryConstraint,
   type QueryDocumentSnapshot,
   type Unsubscribe,
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -11,6 +13,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  startAfter,
   where,
   writeBatch,
 } from "firebase/firestore";
@@ -20,13 +23,226 @@ import {
   getFirestoreForRole,
   handleFirestoreError,
 } from "@/lib/firebase/client";
+import { getReviewTargetHoursForPriority } from "@/lib/config/campusConfig";
 import {
   isMissingIndexError,
   mapReviewItem,
   type FirestoreReviewItem,
+  type PaginatedReviewQueueResult,
   type ReviewDecision,
+  type ReviewQueueCounts,
 } from "@/lib/firebase/types";
 import { BLUEPRINT_LIMITS, clampStr } from "@/lib/validation/incidentEngine";
+
+export const REVIEW_PRIORITY_RANK: Record<string, number> = {
+  critical: 4,
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+/**
+ * Sorts review queue items by priority first (Critical/Urgent -> High -> Medium -> Low).
+ * Within each priority, oldest waiting complaints come first.
+ */
+export function sortReviewQueuePriorityFirst(
+  items: FirestoreReviewItem[]
+): FirestoreReviewItem[] {
+  return [...items].sort((a, b) => {
+    const rankDiff =
+      (REVIEW_PRIORITY_RANK[(b.priority || "").toLowerCase()] || 0) -
+      (REVIEW_PRIORITY_RANK[(a.priority || "").toLowerCase()] || 0);
+    if (rankDiff !== 0) return rankDiff;
+    const aTime = new Date(a.created_at).getTime();
+    const bTime = new Date(b.created_at).getTime();
+    if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
+      return aTime - bTime; // oldest waiting first
+    }
+    return a.incidentId.localeCompare(b.incidentId);
+  });
+}
+
+export interface ReviewAgeingInfo {
+  ageMinutes: number;
+  targetHours: number;
+  isOverdue: boolean;
+  label: string;
+}
+
+export function computeReviewAgeing(
+  createdAtIso: string,
+  status: string,
+  priority: string,
+  nowMs = Date.now(),
+  overrideTargetHours?: number
+): ReviewAgeingInfo {
+  const targetHours =
+    typeof overrideTargetHours === "number" && overrideTargetHours > 0
+      ? overrideTargetHours
+      : getReviewTargetHoursForPriority(priority);
+  const createdMs = new Date(createdAtIso).getTime();
+  const ageMinutes = Number.isFinite(createdMs)
+    ? Math.max(0, Math.round((nowMs - createdMs) / 60000))
+    : 0;
+  const isOpen = status !== "completed";
+  const isOverdue = isOpen && ageMinutes > targetHours * 60;
+
+  let label = "< 1 min";
+  if (ageMinutes >= 1440) {
+    const days = Math.floor(ageMinutes / 1440);
+    const hrs = Math.floor((ageMinutes % 1440) / 60);
+    label = hrs > 0 ? `${days}d ${hrs}h` : `${days}d`;
+  } else if (ageMinutes >= 60) {
+    const hrs = Math.floor(ageMinutes / 60);
+    const mins = ageMinutes % 60;
+    label = mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  } else if (ageMinutes >= 1) {
+    label = `${ageMinutes} min`;
+  }
+
+  return { ageMinutes, targetHours, isOverdue, label };
+}
+
+/**
+ * Exact database-wide counts across all reviewQueue status buckets (no document ceiling).
+ * Throws on error so UI never masks query failures as zeroes.
+ */
+export async function fetchReviewQueueCounts(params: {
+  uid: string;
+  isAdmin: boolean;
+}): Promise<ReviewQueueCounts> {
+  const path = "reviewQueue";
+  const activeDb = getFirestoreForRole(params.isAdmin);
+  const col = collection(activeDb, path);
+  const ownerFilter = params.isAdmin ? [] : [where("ownerId", "==", params.uid)];
+
+  try {
+    const [totalSnap, pendingSnap, inReviewSnap, awaitingInfoSnap, escalatedSnap, completedSnap, highOpenSnap] =
+      await Promise.all([
+        getCountFromServer(query(col, ...ownerFilter)),
+        getCountFromServer(query(col, ...ownerFilter, where("status", "==", "pending"))),
+        getCountFromServer(query(col, ...ownerFilter, where("status", "==", "in_review"))),
+        getCountFromServer(query(col, ...ownerFilter, where("status", "==", "awaiting_info"))),
+        getCountFromServer(query(col, ...ownerFilter, where("status", "==", "escalated"))),
+        getCountFromServer(query(col, ...ownerFilter, where("status", "==", "completed"))),
+        getCountFromServer(
+          query(
+            col,
+            ...ownerFilter,
+            where("priority", "in", ["urgent", "high"]),
+            where("status", "in", ["pending", "in_review", "awaiting_info", "escalated"])
+          )
+        ),
+      ]);
+
+    return {
+      total: totalSnap.data().count,
+      pending: pendingSnap.data().count,
+      highPriorityOpen: highOpenSnap.data().count,
+      inReview: inReviewSnap.data().count,
+      awaitingInfo: awaitingInfoSnap.data().count,
+      escalated: escalatedSnap.data().count,
+      completed: completedSnap.data().count,
+    };
+  } catch (err) {
+    // Fallback if composite index for priority+status isn't deployed yet
+    if (isMissingIndexError(err)) {
+      try {
+        const baseQ = query(col, ...ownerFilter);
+        const snap = await getDocs(baseQ);
+        const rows = snap.docs.map((d) => mapReviewItem(d.id, d.data()));
+        return {
+          total: rows.length,
+          pending: rows.filter((r) => r.status === "pending").length,
+          highPriorityOpen: rows.filter(
+            (r) => r.status !== "completed" && (r.priority === "urgent" || r.priority === "high")
+          ).length,
+          inReview: rows.filter((r) => r.status === "in_review").length,
+          awaitingInfo: rows.filter((r) => r.status === "awaiting_info").length,
+          escalated: rows.filter((r) => r.status === "escalated").length,
+          completed: rows.filter((r) => r.status === "completed").length,
+        };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.LIST, path);
+      }
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+/**
+ * True cursor-based pagination for the Complaint Review Queue with NO 500-record ceiling.
+ */
+export async function fetchReviewQueuePage(params: {
+  uid: string;
+  isAdmin: boolean;
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  statusFilter?: string;
+  priorityFilter?: string;
+}): Promise<PaginatedReviewQueueResult> {
+  const path = "reviewQueue";
+  const pageSize = Math.max(10, Math.min(params.pageSize ?? 25, 200));
+  const activeDb = getFirestoreForRole(params.isAdmin);
+  const col = collection(activeDb, path);
+
+  const buildConstraints = (includeEquality: boolean): QueryConstraint[] => {
+    const constraints: QueryConstraint[] = [];
+    if (!params.isAdmin) {
+      constraints.push(where("ownerId", "==", params.uid));
+    } else if (includeEquality) {
+      if (params.statusFilter && params.statusFilter !== "all") {
+        constraints.push(where("status", "==", params.statusFilter));
+      } else if (params.priorityFilter && params.priorityFilter !== "all") {
+        constraints.push(where("priority", "==", params.priorityFilter));
+      }
+    }
+    // Order oldest-first in Firestore so longest-waiting items load first across pages
+    constraints.push(orderBy("createdAt", "asc"));
+    return constraints;
+  };
+
+  try {
+    let snap;
+    let indexFallbackUsed = false;
+    try {
+      const base = buildConstraints(true);
+      const q = params.cursor
+        ? query(col, ...base, startAfter(params.cursor), limit(pageSize))
+        : query(col, ...base, limit(pageSize));
+      snap = await getDocs(q);
+    } catch (indexErr) {
+      if (isMissingIndexError(indexErr)) {
+        indexFallbackUsed = true;
+        const base = params.isAdmin
+          ? [orderBy("createdAt", "asc")]
+          : [where("ownerId", "==", params.uid)];
+        const q = params.cursor
+          ? query(col, ...base, startAfter(params.cursor), limit(pageSize))
+          : query(col, ...base, limit(pageSize));
+        snap = await getDocs(q);
+      } else {
+        throw indexErr;
+      }
+    }
+
+    const rows = sortReviewQueuePriorityFirst(
+      snap.docs.map((d) => mapReviewItem(d.id, d.data()))
+    );
+    const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+    const hasMore = snap.docs.length === pageSize;
+
+    return {
+      rows,
+      lastDoc,
+      hasMore,
+      indexFallbackUsed,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
 
 export function subscribeToReviewQueue(params: {
   uid: string;
@@ -36,23 +252,22 @@ export function subscribeToReviewQueue(params: {
   onError?: (err: Error) => void;
 }): Unsubscribe {
   const path = "reviewQueue";
-  const maxDocs = Math.max(10, Math.min(params.limitCount ?? 100, 500));
+  const maxDocs = Math.max(10, Math.min(params.limitCount ?? 100, 1000));
   const activeDb = getFirestoreForRole(params.isAdmin);
   let fallbackUnsub: Unsubscribe | null = null;
   let disposed = false;
 
   const emitSnapshot = (docs: QueryDocumentSnapshot<DocumentData>[]) => {
-    const rows = docs.map((d) => mapReviewItem(d.id, d.data()));
-    rows.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const rows = sortReviewQueuePriorityFirst(docs.map((d) => mapReviewItem(d.id, d.data())));
     params.onData(rows, docs.length === maxDocs);
   };
 
   const q = params.isAdmin
-    ? query(collection(activeDb, path), orderBy("createdAt", "desc"), limit(maxDocs))
+    ? query(collection(activeDb, path), orderBy("createdAt", "asc"), limit(maxDocs))
     : query(
         collection(activeDb, path),
         where("ownerId", "==", params.uid),
-        orderBy("createdAt", "desc"),
+        orderBy("createdAt", "asc"),
         limit(maxDocs)
       );
 
@@ -101,15 +316,15 @@ export async function fetchReviewQueue(params: {
   limitCount?: number;
 }): Promise<{ queue: FirestoreReviewItem[]; summary: Record<string, number> }> {
   const path = "reviewQueue";
-  const maxDocs = Math.min(params.limitCount ?? 200, 500);
+  const maxDocs = Math.max(10, Math.min(params.limitCount ?? 200, 1000));
   const activeDb = getFirestoreForRole(params.isAdmin);
   try {
     const q = params.isAdmin
-      ? query(collection(activeDb, path), orderBy("createdAt", "desc"), limit(maxDocs))
+      ? query(collection(activeDb, path), orderBy("createdAt", "asc"), limit(maxDocs))
       : query(
           collection(activeDb, path),
           where("ownerId", "==", params.uid),
-          orderBy("createdAt", "desc"),
+          orderBy("createdAt", "asc"),
           limit(maxDocs)
         );
 
@@ -118,9 +333,6 @@ export async function fetchReviewQueue(params: {
       snap = await getDocs(q);
     } catch (indexErr) {
       if (!params.isAdmin && isMissingIndexError(indexErr)) {
-        console.warn(
-          "Deploy firebase/firestore.indexes.json to enable server-side ordering for reviewQueue queries."
-        );
         snap = await getDocs(
           query(collection(activeDb, path), where("ownerId", "==", params.uid), limit(maxDocs))
         );
@@ -129,8 +341,7 @@ export async function fetchReviewQueue(params: {
       }
     }
 
-    let rows = snap.docs.map((d) => mapReviewItem(d.id, d.data()));
-    rows.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    let rows = sortReviewQueuePriorityFirst(snap.docs.map((d) => mapReviewItem(d.id, d.data())));
 
     const summary = {
       total: rows.length,

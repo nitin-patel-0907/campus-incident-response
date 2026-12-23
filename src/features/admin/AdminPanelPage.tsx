@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Database,
   Download,
   Eye,
   FilterX,
@@ -23,6 +24,7 @@ import {
   Timer,
   UserCheck,
 } from "lucide-react";
+import { DataManagementSection } from "@/features/admin/DataManagementSection";
 import { useAuth } from "@/features/auth/FirebaseProvider";
 import {
   escalateIncidentInFirestore,
@@ -127,6 +129,7 @@ export default function AdminPanelPage() {
   const [isExporting, setIsExporting] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
+  const [activeTab, setActiveTab] = useState<"register" | "data">("register");
   const [selectedIncident, setSelectedIncident] = useState<FirestoreIncidentRecord | null>(null);
   const [revealedReporter, setRevealedReporter] = useState<Record<string, unknown> | null>(null);
   const [reporterChecked, setReporterChecked] = useState(false);
@@ -174,9 +177,9 @@ export default function AdminPanelPage() {
           uid: user.uid,
           isAdmin: true,
           filters: activeFilters,
-          maxRecords: 5000,
+          maxRecords: null,
         }),
-        fetchAdminKpiCounts(),
+        fetchAdminKpiCounts({ includeSampleData }),
       ]);
 
       if (listResult.status === "fulfilled") {
@@ -205,7 +208,7 @@ export default function AdminPanelPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [authReady, isAdmin, user?.uid, activeFilters]);
+  }, [authReady, isAdmin, user?.uid, activeFilters, includeSampleData]);
 
   useEffect(() => {
     void loadData();
@@ -336,7 +339,7 @@ export default function AdminPanelPage() {
         uid: user.uid,
         isAdmin: true,
         filters: activeFilters,
-        maxRecords: 10000,
+        maxRecords: null,
       });
       if (result.rows.length === 0) {
         toast.info("No complaints match the current filters to export.");
@@ -386,7 +389,7 @@ export default function AdminPanelPage() {
         incidentId: vars.incidentId,
         uid: user!.uid,
         resolvedBy: adminActorName,
-        feedback: vars.notes.trim() || "Verified and resolved from Admin Panel.",
+        feedback: vars.notes.trim() || "Verified and resolved from Administrator Panel.",
       }),
     onSuccess: (_res, vars) => {
       toast.success("Complaint marked as resolved.");
@@ -428,10 +431,10 @@ export default function AdminPanelPage() {
         incidentId: vars.incidentId,
         uid: user!.uid,
         escalatedBy: adminActorName,
-        notes: vars.notes.trim() || "Escalated from Admin Panel for urgent verification.",
+        notes: vars.notes.trim() || "Escalated from Administrator Panel for urgent verification.",
       }),
     onSuccess: (_res, vars) => {
-      toast.success("Complaint escalated to Human Review.");
+      toast.success("Complaint escalated to Complaint Review.");
       setSelectedIncident((prev) =>
         prev && prev.id === vars.incidentId
           ? { ...prev, status: "in_progress", humanReviewRequired: true }
@@ -451,7 +454,7 @@ export default function AdminPanelPage() {
       markIncidentSpamInFirestore({
         incidentId: vars.incidentId,
         uid: user!.uid,
-        reason: vars.notes.trim() || "Marked as spam from Admin Panel.",
+        reason: vars.notes.trim() || "Marked as spam from Administrator Panel.",
       }),
     onSuccess: (_res, vars) => {
       toast.success("Complaint marked as spam.");
@@ -515,9 +518,11 @@ export default function AdminPanelPage() {
       label: "Total Complaints",
       value: kpiCounts ? kpiCounts.totalComplaints.toLocaleString("en-IN") : "Unavailable",
       subtitle: kpiCounts
-        ? kpiCounts.spamComplaints > 0
-          ? `Includes ${kpiCounts.spamComplaints} spam/invalid record${kpiCounts.spamComplaints === 1 ? "" : "s"}`
-          : "Exact database count"
+        ? kpiCounts.includeSampleData
+          ? `Includes ${kpiCounts.sampleComplaintsCount} sample record${kpiCounts.sampleComplaintsCount === 1 ? "" : "s"}`
+          : kpiCounts.sampleComplaintsCount > 0
+          ? `Excludes ${kpiCounts.sampleComplaintsCount} sample record${kpiCounts.sampleComplaintsCount === 1 ? "" : "s"}`
+          : "Exact production count"
         : kpiError || "Aggregation query failed",
       icon: Activity,
       accent: "text-foreground bg-beige border-border",
@@ -537,7 +542,7 @@ export default function AdminPanelPage() {
       accent: "text-[#8F2822] dark:text-[#F09A94] bg-[#A6322B]/12 border-[#A6322B]/25",
     },
     {
-      label: "Under Human Review",
+      label: "Under Complaint Review",
       value: kpiCounts ? kpiCounts.underHumanReview.toLocaleString("en-IN") : "Unavailable",
       subtitle: "Open verification queue items",
       icon: UserCheck,
@@ -636,7 +641,7 @@ export default function AdminPanelPage() {
           title: "Resolve complaint?",
           desc: `Mark ${pendingAction.incident.id} (${formatLabel(
             pendingAction.incident.incidentType
-          )} at ${pendingAction.incident.location}) as resolved. Any open Human Review item will be completed.`,
+          )} at ${pendingAction.incident.location}) as resolved. Any open Complaint Review item will be completed.`,
           label: "Confirm Resolution",
           notesLabel: "Resolution remarks (optional)",
           placeholder: "Describe the action taken by campus authorities...",
@@ -653,7 +658,7 @@ export default function AdminPanelPage() {
           destructive: false,
         },
         escalate: {
-          title: "Escalate complaint for Human Review?",
+          title: "Escalate complaint for Complaint Review?",
           desc: `Set ${pendingAction.incident.id} to in-progress and place it in the Escalated queue for senior administrative review.`,
           label: "Escalate Complaint",
           notesLabel: "Escalation note (optional)",
@@ -678,7 +683,7 @@ export default function AdminPanelPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            Admin Panel
+            Administrator Panel
           </h2>
           <p className="text-sm text-muted-foreground">
             Institutional complaint register for review, escalation, resolution, and full-database export (IST).
@@ -696,24 +701,59 @@ export default function AdminPanelPage() {
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
             Refresh
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="min-h-[40px] sm:min-h-[36px]"
-            disabled={isExporting || records.length === 0}
-            onClick={() => void handleExportAllMatchingCsv()}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {isExporting ? "Exporting All..." : "Export All Matching CSV"}
-          </Button>
+          {activeTab === "register" && (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-[40px] sm:min-h-[36px]"
+              disabled={isExporting || records.length === 0}
+              onClick={() => void handleExportAllMatchingCsv()}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {isExporting ? "Exporting All..." : "Export All Matching CSV"}
+            </Button>
+          )}
         </div>
       </div>
 
-      {kpiError && (
-        <div className="p-3 rounded-lg border border-warning/35 bg-warning/10 text-xs text-foreground">
-          <strong>KPI Count Warning:</strong> {kpiError}
-        </div>
-      )}
+      <div className="inline-flex rounded-lg border border-border bg-muted/40 p-1 gap-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab("register")}
+          className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+            activeTab === "register"
+              ? "bg-card text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Complaint Register
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("data")}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+            activeTab === "data"
+              ? "bg-card text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Database className="h-3.5 w-3.5" />
+          Data Management
+        </button>
+      </div>
+
+      {activeTab === "data" ? (
+        <DataManagementSection
+          adminEmail={user?.email}
+          onPurgeComplete={invalidateRelated}
+        />
+      ) : (
+        <>
+          {kpiError && (
+            <div className="p-3 rounded-lg border border-warning/35 bg-warning/10 text-xs text-foreground">
+              <strong>KPI Count Warning:</strong> {kpiError}
+            </div>
+          )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
         {statCards.map((card) => {
@@ -921,7 +961,7 @@ export default function AdminPanelPage() {
           <div className="flex items-center gap-2">
             {isTruncated && (
               <span className="text-[#8C5B12] dark:text-[#F2C882] font-medium">
-                Scan capped at 5,000 records
+                Partial scan returned
               </span>
             )}
             {indexFallbackUsed && (
@@ -1135,6 +1175,8 @@ export default function AdminPanelPage() {
           </div>
         </div>
       </PageCard>
+        </>
+      )}
 
       {/* Full Complaint Details Modal */}
       <Dialog open={Boolean(selectedIncident)} onOpenChange={(open) => !open && closeDetail()}>

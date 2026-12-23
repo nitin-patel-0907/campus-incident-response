@@ -23,7 +23,8 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { StatusBadge } from "@/components/shared/DashboardPrimitives";
 import { AdminLoginDialog } from "@/components/layout/AdminLoginDialog";
 import { SessionStatusBanner } from "@/components/layout/SessionStatusBanner";
-import { ADMIN_EXTRA_NAV, OPERATIONS_NAV, Sidebar } from "@/components/layout/Sidebar";
+import { ADMIN_EXTRA_NAV, OPERATIONS_NAV } from "@/components/layout/navConfig";
+import { Sidebar } from "@/components/layout/Sidebar";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -200,7 +201,7 @@ export function AppShell() {
           .length;
 
   const currentNav = location.pathname.startsWith("/admin")
-    ? { label: "Admin Panel" }
+    ? { label: "Administrator Panel" }
     : [...OPERATIONS_NAV, ...ADMIN_EXTRA_NAV].find((item) =>
         item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
       );
@@ -309,7 +310,7 @@ export function AppShell() {
               </span>
               <span className="hidden sm:inline text-muted-foreground/50">/</span>
               <h1 className="text-sm sm:text-base font-semibold text-foreground truncate whitespace-nowrap">
-                {currentNav?.label || "Command Center"}
+                {currentNav?.label || "Campus Safety Dashboard"}
               </h1>
             </div>
           </div>
@@ -389,7 +390,7 @@ export function AppShell() {
                     to={isAdmin ? "/admin" : "/history"}
                     className="flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium text-primary hover:underline"
                   >
-                    {isAdmin ? "Open Admin Panel" : "View My Reports"}
+                    {isAdmin ? "Open Administrator Panel" : "View My Complaints"}
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
@@ -452,7 +453,7 @@ export function AppShell() {
                 <Button asChild size="sm" className="hidden sm:inline-flex">
                   <Link to="/report">
                     <FilePlus2 className="h-3.5 w-3.5" />
-                    Report Incident
+                    Submit a Complaint
                   </Link>
                 </Button>
               )

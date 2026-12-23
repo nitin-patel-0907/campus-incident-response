@@ -1,42 +1,24 @@
-import type { ComponentType } from "react";
 import { Link, NavLink } from "react-router-dom";
 import {
-  FilePlus2,
-  History,
-  LayoutDashboard,
-  LineChart,
   Lock,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Shield,
   ShieldCheck,
-  UserCheck,
   UserX,
   X,
 } from "lucide-react";
+import { INSTITUTION_NAME } from "@/lib/config/campusConfig";
+import {
+  ADMIN_EXTRA_NAV,
+  OPERATIONS_NAV,
+  type NavItem,
+} from "@/components/layout/navConfig";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils/cn";
-
-export interface NavItem {
-  to: string;
-  label: string;
-  icon: ComponentType<{ className?: string }>;
-  end: boolean;
-}
-
-export const OPERATIONS_NAV: NavItem[] = [
-  { to: "/", label: "Command Centre", icon: LayoutDashboard, end: true },
-  { to: "/report", label: "Submit Complaint", icon: FilePlus2, end: false },
-  { to: "/history", label: "Complaint History", icon: History, end: false },
-];
-
-export const ADMIN_EXTRA_NAV: NavItem[] = [
-  { to: "/review", label: "Human Review", icon: UserCheck, end: false },
-  { to: "/insights", label: "Insights & Analytics", icon: LineChart, end: false },
-];
 
 interface SidebarProps {
   collapsed: boolean;
@@ -107,7 +89,11 @@ export function Sidebar({
     <button
       type="button"
       onClick={onAdminClick}
-      aria-label={isAdmin ? "Admin Panel" : "Admin Panel (Administrator sign-in required)"}
+      aria-label={
+        isAdmin
+          ? "Administrator Panel"
+          : "Administrator Panel (Administrator sign-in required)"
+      }
       className={cn(
         "w-full flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 whitespace-nowrap",
         collapsed ? "justify-center h-10 w-10 mx-auto px-0" : "px-3 py-2.5",
@@ -119,7 +105,7 @@ export function Sidebar({
       <Shield className="h-4 w-4 shrink-0" />
       {!collapsed && (
         <>
-          <span className="truncate flex-1 text-left">Admin Panel</span>
+          <span className="truncate flex-1 text-left">Administrator Panel</span>
           {!isAdmin && (
             <Lock
               className={cn(
@@ -163,8 +149,8 @@ export function Sidebar({
                 <div className="font-bold text-sm text-sidebar-accent-foreground truncate tracking-tight">
                   Campus Safety AI
                 </div>
-                <div className="text-[11px] text-sidebar-muted truncate">
-                  Incident Response
+                <div className="text-[11px] text-sidebar-muted truncate" title={INSTITUTION_NAME}>
+                  {INSTITUTION_NAME}
                 </div>
               </div>
             )}
@@ -190,7 +176,7 @@ export function Sidebar({
               <Tooltip>
                 <TooltipTrigger asChild>{adminPanelButton}</TooltipTrigger>
                 <TooltipContent side="right">
-                  {isAdmin ? "Admin Panel" : "Admin Panel (Locked)"}
+                  {isAdmin ? "Administrator Panel" : "Administrator Panel (Locked)"}
                 </TooltipContent>
               </Tooltip>
             ) : (
@@ -346,7 +332,7 @@ export function Sidebar({
                 )}
               >
                 <Shield className="h-4 w-4 shrink-0" />
-                <span className="flex-1 text-left">Admin Panel</span>
+                <span className="flex-1 text-left">Administrator Panel</span>
                 {!isAdmin && (
                   <Lock className="h-3.5 w-3.5 shrink-0 text-sidebar-muted" aria-hidden="true" />
                 )}

@@ -202,7 +202,7 @@ export function AdminLoginDialog({
             ) : (
               <ShieldCheck className="h-4 w-4" />
             )}
-            {signingIn ? "Verifying administrator..." : "Sign In to Admin Panel"}
+            {signingIn ? "Verifying administrator..." : "Sign In to Administrator Panel"}
           </Button>
 
           <div className="flex items-center justify-between pt-2 border-t border-border">

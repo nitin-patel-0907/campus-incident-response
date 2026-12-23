@@ -95,6 +95,25 @@ export interface AdminKpiCounts {
   underHumanReview: number;
   resolvedComplaints: number;
   spamComplaints: number;
+  sampleComplaintsCount: number;
+  includeSampleData: boolean;
+}
+
+export interface ReviewQueueCounts {
+  total: number;
+  pending: number;
+  highPriorityOpen: number;
+  inReview: number;
+  awaitingInfo: number;
+  escalated: number;
+  completed: number;
+}
+
+export interface PaginatedReviewQueueResult {
+  rows: FirestoreReviewItem[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+  indexFallbackUsed: boolean;
 }
 
 export interface PaginatedIncidentsResult {
@@ -108,9 +127,12 @@ export interface PaginatedIncidentsResult {
 export interface FullIncidentsFetchResult {
   rows: FirestoreIncidentRecord[];
   totalDatabaseCount: number;
+  sampleDatabaseCount: number;
   sampleExcludedCount: number;
   truncated: boolean;
   indexFallbackUsed: boolean;
+  serverDateFiltered: boolean;
+  serverConstraintsApplied: string[];
 }
 
 export function toIso(value: unknown): string {

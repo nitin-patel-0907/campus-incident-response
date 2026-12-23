@@ -65,7 +65,7 @@ function AdminRoute({
             <Button asChild variant="outline">
               <Link to="/">
                 <ArrowLeft className="h-4 w-4" />
-                Back to Command Center
+                Back to Campus Safety Dashboard
               </Link>
             </Button>
           </div>
@@ -105,8 +105,8 @@ export default function App() {
                 path="/review"
                 element={
                   <AdminRoute
-                    title="Human Review Queue"
-                    description="Access to the campus-wide human review queue is restricted to the authorized safety administrator."
+                    title="Complaint Review"
+                    description="Access to the campus-wide complaint review queue is restricted to the authorised safety administrator."
                   >
                     <HumanReviewPage />
                   </AdminRoute>
@@ -116,8 +116,8 @@ export default function App() {
                 path="/insights"
                 element={
                   <AdminRoute
-                    title="Insights & Analytics"
-                    description="Campus-wide trends and operational intelligence are restricted to the authorized safety administrator."
+                    title="Campus Safety Insights"
+                    description="Campus-wide trends and operational intelligence are restricted to the authorised safety administrator."
                   >
                     <InsightsPage />
                   </AdminRoute>

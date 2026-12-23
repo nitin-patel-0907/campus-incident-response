@@ -169,7 +169,7 @@ export default function InsightsPage() {
     <div className="space-y-6">
       <div className="space-y-1">
         <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-          Insights &amp; Analytics
+          Campus Safety Insights
         </h2>
         <p className="text-sm text-muted-foreground">
           Institutional reporting calculated directly from stored Firestore complaint records (Asia/Kolkata IST).
@@ -296,13 +296,24 @@ export default function InsightsPage() {
             record{counts.analyzed_count === 1 ? "" : "s"} ({counts.analyzed_sample} active,{" "}
             {counts.spam_moderated} spam/invalid) of{" "}
             <span className="font-semibold tabular-nums">{counts.total_stored}</span> total stored
-            in database.
-            {!data_quality.include_sample_data && counts.sample_excluded_count > 0 && (
+            in database.{" "}
+            <span className="text-muted-foreground">
+              {data_quality.server_date_filtered
+                ? "IST date bounds applied in Firestore query."
+                : "Full paginated database scan."}
+            </span>
+            {data_quality.server_constraints_applied.length > 0 && (
+              <span className="text-muted-foreground">
+                {" "}
+                (Server filters: {data_quality.server_constraints_applied.join(", ")}.)
+              </span>
+            )}
+            {!data_quality.include_sample_data && data_quality.sample_database_count > 0 && (
               <>
                 {" "}
                 <span className="text-muted-foreground">
-                  ({counts.sample_excluded_count} sample record
-                  {counts.sample_excluded_count === 1 ? "" : "s"} excluded.)
+                  ({data_quality.sample_database_count} sample record
+                  {data_quality.sample_database_count === 1 ? "" : "s"} in DB excluded from analytics.)
                 </span>
               </>
             )}
@@ -310,7 +321,7 @@ export default function InsightsPage() {
         </div>
         {data_quality.is_truncated && (
           <StatusBadge
-            label="Scan capped at 5,000 records"
+            label="Partial scan returned"
             className="bg-[#B87A1E]/12 text-[#8C5B12] dark:text-[#F2C882] border-[#B87A1E]/30 shrink-0"
           />
         )}
@@ -318,7 +329,7 @@ export default function InsightsPage() {
 
       {data_quality.index_fallback_used && (
         <div className="p-3 rounded-lg border border-border bg-beige/40 text-[11px] text-muted-foreground">
-          Note: One or more composite Firestore indexes are not yet deployed; records were fetched via ordered scan and filtered accurately client-side.
+          Note: One or more composite Firestore indexes are not yet deployed; records were fetched via ordered paginated scan and filtered accurately.
         </div>
       )}
 

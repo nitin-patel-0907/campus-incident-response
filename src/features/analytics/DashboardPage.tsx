@@ -39,10 +39,15 @@ import {
 } from "@/lib/firebase/analyticsRepository";
 import { fetchAuditLogs } from "@/lib/firebase/auditRepository";
 import {
+  fetchAdminKpiCounts,
   fetchIncidentTotalCount,
   subscribeToIncidents,
 } from "@/lib/firebase/incidentRepository";
-import type { FirestoreAuditLog, FirestoreIncidentRecord } from "@/lib/firebase/types";
+import type {
+  AdminKpiCounts,
+  FirestoreAuditLog,
+  FirestoreIncidentRecord,
+} from "@/lib/firebase/types";
 import {
   ChartLegend,
   ChartTooltip,
@@ -79,6 +84,7 @@ export default function DashboardPage() {
   const [seeding, setSeeding] = useState(false);
   const [incidents, setIncidents] = useState<FirestoreIncidentRecord[]>([]);
   const [totalStoredCount, setTotalStoredCount] = useState(0);
+  const [adminKpiCounts, setAdminKpiCounts] = useState<AdminKpiCounts | null>(null);
   const [auditTrail, setAuditTrail] = useState<FirestoreAuditLog[]>([]);
   const [isLoading, setIsLoading] = useState(Boolean(user?.uid));
   const [error, setError] = useState<Error | null>(null);
@@ -88,6 +94,7 @@ export default function DashboardPage() {
     if (!user?.uid) {
       setIncidents([]);
       setTotalStoredCount(0);
+      setAdminKpiCounts(null);
       setAuditTrail([]);
       setIsLoading(false);
       setError(null);
@@ -106,11 +113,20 @@ export default function DashboardPage() {
       });
 
     if (isAdmin) {
+      void fetchAdminKpiCounts({ includeSampleData: false })
+        .then((counts) => setAdminKpiCounts(counts))
+        .catch(() => {
+          // Falls back transparently to recent-window metrics if count query fails
+          setAdminKpiCounts(null);
+        });
+
       void fetchAuditLogs({ uid: user.uid, isAdmin: true, limitCount: 15 })
         .then((logs) => setAuditTrail(logs))
         .catch(() => {
           // Audit log summary is non-blocking on the main dashboard
         });
+    } else {
+      setAdminKpiCounts(null);
     }
 
     const unsubscribe = subscribeToIncidents({
@@ -179,7 +195,7 @@ export default function DashboardPage() {
   if (user?.uid && error) {
     return (
       <ErrorState
-        message={formatUserFriendlyError(error, "Command center data unavailable.")}
+        message={formatUserFriendlyError(error, "Campus Safety Dashboard data unavailable.")}
         onRetry={() => setRetryCount((n) => n + 1)}
       />
     );
@@ -196,7 +212,7 @@ export default function DashboardPage() {
         <PageCard className="p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2.5 max-w-2xl">
             <div className="text-xs font-medium text-primary">
-              Campus Safety Command Centre
+              Campus Safety Dashboard
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
               Submit a campus complaint or safety report — no login required.
@@ -210,13 +226,13 @@ export default function DashboardPage() {
             <Button asChild size="lg" className="min-h-[44px]">
               <Link to="/report">
                 <FilePlus2 className="h-4 w-4" />
-                Report Incident
+                Submit a Complaint
               </Link>
             </Button>
             <Button asChild variant="outline" size="lg" className="min-h-[44px]">
               <Link to="/history">
                 <History className="h-4 w-4" />
-                My Submitted Reports
+                My Complaints
               </Link>
             </Button>
           </div>
@@ -243,7 +259,7 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <PageCard className="p-5 flex items-start justify-between gap-3">
             <div>
-              <div className="text-xs font-medium text-muted-foreground">My Submitted Reports</div>
+              <div className="text-xs font-medium text-muted-foreground">My Complaints</div>
               <div className="text-[28px] leading-tight font-bold tabular-nums text-foreground mt-1">
                 {myTotal}
               </div>
@@ -350,7 +366,7 @@ export default function DashboardPage() {
                 <Button asChild size="sm" className="min-h-[44px] sm:min-h-[36px]">
                   <Link to="/report">
                     <FilePlus2 className="h-3.5 w-3.5" />
-                    Submit a Report
+                    Submit a Complaint
                   </Link>
                 </Button>
               </div>
@@ -402,7 +418,7 @@ export default function DashboardPage() {
     incidents: Number(distributions.severity?.[sev] || 0),
   }));
 
-  const activePriority = [...incidents]
+  const activePriority = [...productionIncidents]
     .filter((inc) => inc.status === "unresolved" || inc.status === "in_progress")
     .sort((a, b) => {
       const rankDiff =
@@ -412,52 +428,84 @@ export default function DashboardPage() {
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
 
-  const resolvedTotal = distributions.status.resolved;
-  const openTotal = distributions.status.unresolved;
+  const isRecentWindow = totalStoredCount > incidents.length;
+  const resolvedDurations = productionIncidents
+    .filter((inc) => inc.status === "resolved" && inc.resolvedAt && inc.created_at)
+    .map(
+      (inc) =>
+        (new Date(inc.resolvedAt!).getTime() - new Date(inc.created_at).getTime()) / 60000
+    )
+    .filter((mins) => Number.isFinite(mins) && mins >= 0)
+    .sort((a, b) => a - b);
+  const medianResMinutes =
+    resolvedDurations.length === 0
+      ? null
+      : resolvedDurations.length % 2 === 1
+      ? resolvedDurations[Math.floor(resolvedDurations.length / 2)]
+      : (resolvedDurations[resolvedDurations.length / 2 - 1] +
+          resolvedDurations[resolvedDurations.length / 2]) /
+        2;
+
+  const exactTotal = adminKpiCounts ? adminKpiCounts.totalComplaints : stats.total_incidents;
+  const exactPending = adminKpiCounts ? adminKpiCounts.pendingComplaints : stats.in_progress;
+  const exactHighCritical = adminKpiCounts
+    ? adminKpiCounts.highCriticalComplaints
+    : stats.high_severity;
+  const exactResolved = adminKpiCounts ? adminKpiCounts.resolvedComplaints : stats.resolved;
+  const sampleExcludedNote =
+    adminKpiCounts && adminKpiCounts.sampleComplaintsCount > 0
+      ? ` (${adminKpiCounts.sampleComplaintsCount} sample excluded)`
+      : "";
+
+  const resolvedTotal = adminKpiCounts ? exactResolved : distributions.status.resolved;
+  const openTotal = adminKpiCounts ? exactPending : distributions.status.unresolved;
   const combinedTotal = Math.max(1, resolvedTotal + openTotal);
   const resolvedPercent = Math.round((resolvedTotal / combinedTotal) * 100);
 
-  const avgResLabel = formatDurationMinutes(stats.avg_resolution_time_minutes);
+  const medianResLabel = formatDurationMinutes(medianResMinutes);
 
   const statCards = [
     {
-      label: "Total Incidents",
-      value: stats.total_incidents,
-      change: trends.total_change,
+      label: "Total Complaints",
+      value: exactTotal,
+      change: adminKpiCounts
+        ? `Exact DB-wide count${sampleExcludedNote}`
+        : `${trends.total_change} (latest ${incidents.length})`,
       icon: Activity,
       accent: "text-foreground bg-beige border-border",
     },
     {
-      label: "Active Incidents",
-      value: stats.in_progress,
-      change: stats.in_progress > 0 ? "Awaiting closure" : "Queue clear",
+      label: "Pending Complaints",
+      value: exactPending,
+      change: exactPending > 0 ? "Awaiting resolution" : "Queue clear",
       icon: Clock,
       accent: "text-[#8C5B12] dark:text-[#F2C882] bg-[#B87A1E]/12 border-[#B87A1E]/25",
     },
     {
       label: "High / Critical",
-      value: stats.high_severity,
-      change: "Priority attention",
+      value: exactHighCritical,
+      change: adminKpiCounts ? "Exact DB-wide non-spam" : "Priority attention",
       icon: AlertTriangle,
       accent: "text-[#8F2822] dark:text-[#F09A94] bg-[#A6322B]/10 border-[#A6322B]/25",
     },
     {
-      label: "Resolved",
-      value: stats.resolved,
-      change: trends.resolved_change,
+      label: "Resolved Complaints",
+      value: exactResolved,
+      change: adminKpiCounts ? "Exact DB-wide resolved" : trends.resolved_change,
       icon: CheckCircle2,
       accent: "text-[#3A5D46] dark:text-[#B4D8BF] bg-[#4F7A5D]/12 border-[#4F7A5D]/25",
     },
     {
-      label: "Avg Resolution Time",
-      value: avgResLabel,
-      change:
-        stats.avg_confidence_score !== null
-          ? `AI confidence: ${stats.avg_confidence_score}% (${stats.gemini_scored_count})`
-          : "Based on resolved timestamps",
+      label: "Median Resolution Time",
+      value: medianResLabel,
+      change: isRecentWindow
+        ? `Latest ${incidents.length} records (avg ${formatDurationMinutes(
+            stats.avg_resolution_time_minutes
+          )})`
+        : `Avg: ${formatDurationMinutes(stats.avg_resolution_time_minutes)}`,
       icon: Timer,
       accent: "text-[#9E4320] dark:text-[#F2AE8F] bg-[#C65D35]/12 border-[#C65D35]/25",
-      compact: avgResLabel === "Not enough data",
+      compact: medianResLabel === "Not enough data",
     },
   ];
 
@@ -466,10 +514,10 @@ export default function DashboardPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-            Campus Safety Command Centre
+            Campus Safety Dashboard
           </h2>
           <p className="text-sm text-muted-foreground">
-            Live overview of active campus complaints, triage priority, and resolution status (IST).
+            Exact database-wide production KPIs with live recent-window triage activity (IST).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -488,7 +536,7 @@ export default function DashboardPage() {
           <Button asChild className="min-h-[44px] sm:min-h-[36px]">
             <Link to="/report">
               <FilePlus2 className="h-4 w-4" />
-              Report Incident
+              Submit a Complaint
             </Link>
           </Button>
         </div>
@@ -645,18 +693,18 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between text-xs mb-2">
               <span className="font-medium text-foreground">Response Status Overview</span>
               <span className="tabular-nums text-muted-foreground">
-                {stats.total_incidents > 0 ? `${resolvedPercent}% resolved` : "No records yet"}
+                {exactTotal > 0 ? `${resolvedPercent}% resolved` : "No records yet"}
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-border overflow-hidden flex">
               <div
                 className="h-full bg-success transition-all duration-300"
-                style={{ width: `${stats.total_incidents > 0 ? resolvedPercent : 0}%` }}
+                style={{ width: `${exactTotal > 0 ? resolvedPercent : 0}%` }}
               />
               <div
                 className="h-full bg-primary transition-all duration-300"
                 style={{
-                  width: `${stats.total_incidents > 0 ? Math.max(0, 100 - resolvedPercent) : 0}%`,
+                  width: `${exactTotal > 0 ? Math.max(0, 100 - resolvedPercent) : 0}%`,
                 }}
               />
             </div>
@@ -671,9 +719,13 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <PageCard className="p-5 lg:col-span-2">
           <div className="mb-4">
-            <h3 className="text-base font-semibold text-foreground">7-Day Incident Trends</h3>
+            <h3 className="text-base font-semibold text-foreground">7-Day Complaint Trends</h3>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Daily reported volume compared against resolved incidents (local dates)
+              {isRecentWindow
+                ? `Based on latest ${incidents.length} of ${totalStoredCount.toLocaleString(
+                    "en-IN"
+                  )} records (Asia/Kolkata IST). View Campus Safety Insights for full history.`
+                : "Daily reported volume compared against resolved complaints (Asia/Kolkata IST)"}
             </p>
           </div>
           <div className="h-72 w-full">

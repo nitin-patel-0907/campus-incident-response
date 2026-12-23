@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { DocumentData, QueryDocumentSnapshot } from "firebase/firestore";
 import { toast } from "sonner";
 import {
   AlertTriangle,
@@ -13,23 +14,29 @@ import {
   ImageIcon,
   MapPin,
   Play,
+  RefreshCw,
   Search,
   ShieldX,
   UserCheck,
 } from "lucide-react";
 import { useAuth } from "@/features/auth/FirebaseProvider";
+import { REVIEW_TARGET_HOURS } from "@/lib/config/campusConfig";
 import { fetchAuditLogsForIncident } from "@/lib/firebase/auditRepository";
 import { fetchIncidentById } from "@/lib/firebase/incidentRepository";
 import {
   completeReviewInFirestore,
+  computeReviewAgeing,
+  fetchReviewQueueCounts,
+  fetchReviewQueuePage,
+  sortReviewQueuePriorityFirst,
   startReviewInFirestore,
-  subscribeToReviewQueue,
 } from "@/lib/firebase/reviewRepository";
 import type {
   FirestoreAuditLog,
   FirestoreIncidentRecord,
   FirestoreReviewItem,
   ReviewDecision,
+  ReviewQueueCounts,
 } from "@/lib/firebase/types";
 import { BLUEPRINT_LIMITS } from "@/lib/validation/incidentEngine";
 import {
@@ -64,7 +71,7 @@ import {
   statusBadgeClass,
 } from "@/lib/utils/cn";
 
-const PAGE_STEP = 100;
+const PAGE_SIZE = 25;
 
 type WorkspaceFilterKey =
   | "all"
@@ -133,10 +140,14 @@ export default function HumanReviewPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [quickFilter, setQuickFilter] = useState<WorkspaceFilterKey>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [loadedLimit, setLoadedLimit] = useState(PAGE_STEP);
+  const [cursor, setCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [indexFallbackUsed, setIndexFallbackUsed] = useState(false);
 
   const [allItems, setAllItems] = useState<FirestoreReviewItem[]>([]);
+  const [dbCounts, setDbCounts] = useState<ReviewQueueCounts | null>(null);
+  const [countsError, setCountsError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -151,34 +162,87 @@ export default function HumanReviewPage() {
   const [decision, setDecision] = useState<ReviewDecision>("approve");
   const [notes, setNotes] = useState("");
 
-  useEffect(() => {
+  const effectiveStatusFilter =
+    quickFilter === "pending" ||
+    quickFilter === "in_review" ||
+    quickFilter === "awaiting_info" ||
+    quickFilter === "escalated" ||
+    quickFilter === "completed"
+      ? quickFilter
+      : statusFilter;
+
+  const loadInitialQueue = useCallback(async () => {
     if (!user?.uid) {
       setIsLoading(false);
       return;
     }
-
-    setIsLoading((prev) => (allItems.length === 0 ? true : prev));
+    setIsLoading(true);
     setError(null);
+    setCountsError(null);
 
-    const unsubscribe = subscribeToReviewQueue({
-      uid: user.uid,
-      isAdmin,
-      limitCount: loadedLimit,
-      onData: (rows, more) => {
-        setAllItems(rows);
-        setHasMore(more);
-        setIsLoading(false);
-        setError(null);
-      },
-      onError: (err) => {
-        setError(formatUserFriendlyError(err, "Unable to load Human Review queue."));
-        setIsLoading(false);
-      },
-    });
+    const [pageResult, countResult] = await Promise.allSettled([
+      fetchReviewQueuePage({
+        uid: user.uid,
+        isAdmin,
+        pageSize: PAGE_SIZE,
+        cursor: null,
+        statusFilter: effectiveStatusFilter,
+        priorityFilter,
+      }),
+      fetchReviewQueueCounts({ uid: user.uid, isAdmin }),
+    ]);
 
-    return () => unsubscribe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.uid, isAdmin, loadedLimit, retryCount]);
+    if (pageResult.status === "fulfilled") {
+      setAllItems(pageResult.value.rows);
+      setCursor(pageResult.value.lastDoc);
+      setHasMore(pageResult.value.hasMore);
+      setIndexFallbackUsed(pageResult.value.indexFallbackUsed);
+    } else {
+      setError(formatUserFriendlyError(pageResult.reason, "Unable to load Complaint Review queue."));
+    }
+
+    if (countResult.status === "fulfilled") {
+      setDbCounts(countResult.value);
+    } else {
+      setDbCounts(null);
+      setCountsError(
+        formatUserFriendlyError(countResult.reason, "Unable to load exact review queue counts.")
+      );
+    }
+    setIsLoading(false);
+  }, [user?.uid, isAdmin, effectiveStatusFilter, priorityFilter]);
+
+  useEffect(() => {
+    void loadInitialQueue();
+  }, [loadInitialQueue, retryCount]);
+
+  const handleLoadMore = async () => {
+    if (!user?.uid || !cursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const next = await fetchReviewQueuePage({
+        uid: user.uid,
+        isAdmin,
+        pageSize: PAGE_SIZE,
+        cursor,
+        statusFilter: effectiveStatusFilter,
+        priorityFilter,
+      });
+      setAllItems((prev) => {
+        const merged = new Map<string, FirestoreReviewItem>();
+        for (const item of prev) merged.set(item.incidentId, item);
+        for (const item of next.rows) merged.set(item.incidentId, item);
+        return sortReviewQueuePriorityFirst(Array.from(merged.values()));
+      });
+      setCursor(next.lastDoc);
+      setHasMore(next.hasMore);
+      if (next.indexFallbackUsed) setIndexFallbackUsed(true);
+    } catch (err) {
+      toast.error(formatUserFriendlyError(err, "Unable to load additional review items."));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const openVerificationWorkspace = async (item: FirestoreReviewItem) => {
     setActiveItem(item);
@@ -242,6 +306,14 @@ export default function HumanReviewPage() {
           ? { ...prev, status: "in_review", reviewerId: reviewerDisplayName }
           : prev
       );
+      setAllItems((prev) =>
+        prev.map((item) =>
+          item.incidentId === incidentId
+            ? { ...item, status: "in_review", reviewerId: reviewerDisplayName }
+            : item
+        )
+      );
+      setRetryCount((n) => n + 1);
       if (isAdmin) {
         void fetchAuditLogsForIncident({ incidentId, limitCount: 50 })
           .then((res) => setHistoryLogs(res.logs))
@@ -280,6 +352,7 @@ export default function HumanReviewPage() {
       };
       toast.success(msgMap[vars.action]);
       closeWorkspace();
+      setRetryCount((n) => n + 1);
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["insights-data"] });
     },
@@ -288,23 +361,9 @@ export default function HumanReviewPage() {
     },
   });
 
-  const counts = useMemo(
-    () => ({
-      pending: allItems.filter((i) => i.status === "pending").length,
-      highPriority: allItems.filter(
-        (i) => i.status !== "completed" && (i.priority === "urgent" || i.priority === "high")
-      ).length,
-      inReview: allItems.filter((i) => i.status === "in_review").length,
-      awaitingInfo: allItems.filter((i) => i.status === "awaiting_info").length,
-      escalated: allItems.filter((i) => i.status === "escalated").length,
-      completed: allItems.filter((i) => i.status === "completed").length,
-    }),
-    [allItems]
-  );
-
   const filteredQueue = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return allItems.filter((item) => {
+    const filtered = allItems.filter((item) => {
       if (quickFilter === "pending" && item.status !== "pending") return false;
       if (
         quickFilter === "high_priority" &&
@@ -334,6 +393,7 @@ export default function HumanReviewPage() {
       }
       return true;
     });
+    return sortReviewQueuePriorityFirst(filtered);
   }, [allItems, quickFilter, priorityFilter, statusFilter, searchTerm]);
 
   if (isLoading) return <TableSkeleton rows={4} />;
@@ -344,49 +404,49 @@ export default function HumanReviewPage() {
   const statTiles: Array<{
     key: WorkspaceFilterKey;
     label: string;
-    value: number;
+    value: number | null;
     icon: typeof Clock;
     tone: string;
   }> = [
     {
       key: "pending",
       label: "Pending Reviews",
-      value: counts.pending,
+      value: dbCounts ? dbCounts.pending : null,
       icon: Clock,
       tone: "text-[#8C5B12] dark:text-[#F2C882]",
     },
     {
       key: "high_priority",
       label: "High-Priority Open",
-      value: counts.highPriority,
+      value: dbCounts ? dbCounts.highPriorityOpen : null,
       icon: AlertTriangle,
       tone: "text-[#8F2822] dark:text-[#F09A94]",
     },
     {
       key: "in_review",
       label: "In-Progress Reviews",
-      value: counts.inReview,
+      value: dbCounts ? dbCounts.inReview : null,
       icon: UserCheck,
       tone: "text-[#9E4320] dark:text-[#F2AE8F]",
     },
     {
       key: "awaiting_info",
       label: "Awaiting Information",
-      value: counts.awaitingInfo,
+      value: dbCounts ? dbCounts.awaitingInfo : null,
       icon: HelpCircle,
       tone: "text-[#5A5C45] dark:text-[#D5D6C3]",
     },
     {
       key: "escalated",
       label: "Escalated Complaints",
-      value: counts.escalated,
+      value: dbCounts ? dbCounts.escalated : null,
       icon: ArrowUpCircle,
       tone: "text-[#8F2822] dark:text-[#F09A94]",
     },
     {
       key: "completed",
       label: "Completed Reviews",
-      value: counts.completed,
+      value: dbCounts ? dbCounts.completed : null,
       icon: CheckCircle2,
       tone: "text-[#3A5D46] dark:text-[#B4D8BF]",
     },
@@ -397,14 +457,38 @@ export default function HumanReviewPage() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
-          Human Review Workspace
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Authorised verification queue. Automated checks only recommend priority — final administrative decisions are made by a human reviewer.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="space-y-1">
+          <h2 className="text-2xl sm:text-[26px] font-bold tracking-tight text-foreground">
+            Complaint Review
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Authorised verification queue sorted by priority (Urgent → Low), oldest waiting first. Standard target: {REVIEW_TARGET_HOURS}h.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="self-start sm:self-auto"
+          onClick={() => setRetryCount((n) => n + 1)}
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh Queue
+        </Button>
       </div>
+
+      {countsError && (
+        <div className="p-3 rounded-lg border border-warning/35 bg-warning/10 text-xs text-foreground">
+          <strong>Queue Count Warning:</strong> {countsError}
+        </div>
+      )}
+
+      {indexFallbackUsed && (
+        <div className="p-3 rounded-lg border border-border bg-beige/40 text-[11px] text-muted-foreground">
+          Composite index fallback active for filtered review queries. Deploy <code>firebase/firestore.indexes.json</code> for faster DB-side filtering.
+        </div>
+      )}
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {statTiles.map((tile) => {
@@ -428,7 +512,7 @@ export default function HumanReviewPage() {
                 <Icon className={`h-3.5 w-3.5 shrink-0 ${tile.tone}`} />
               </div>
               <div className={`text-2xl font-bold tabular-nums mt-2 ${tile.tone}`}>
-                {tile.value}
+                {tile.value !== null ? tile.value.toLocaleString("en-IN") : "—"}
               </div>
             </button>
           );
@@ -487,6 +571,7 @@ export default function HumanReviewPage() {
       <div className="space-y-4">
         {filteredQueue.map((item) => {
           const isActionable = item.status !== "completed";
+          const ageing = computeReviewAgeing(item.created_at, item.status, item.priority);
           return (
             <PageCard
               key={item.incidentId}
@@ -506,6 +591,12 @@ export default function HumanReviewPage() {
                       label={formatLabel(item.status)}
                       className={statusBadgeClass(item.status)}
                     />
+                    {ageing.isOverdue && (
+                      <StatusBadge
+                        label={`Overdue (${ageing.label})`}
+                        className="bg-[#A6322B]/12 text-[#8F2822] dark:text-[#F09A94] border-[#A6322B]/30"
+                      />
+                    )}
                     {item.decision && (
                       <StatusBadge
                         label={`Decision: ${formatLabel(item.decision)}`}
@@ -521,10 +612,21 @@ export default function HumanReviewPage() {
                   </p>
                 </div>
                 <div
-                  className="text-xs text-muted-foreground whitespace-nowrap tabular-nums shrink-0"
-                  title={formatDateTime(item.created_at)}
+                  className="text-right text-xs text-muted-foreground whitespace-nowrap tabular-nums shrink-0 space-y-0.5"
+                  title={`${formatDateTime(item.created_at)} · Target: ${ageing.targetHours}h`}
                 >
-                  {formatShortDate(item.created_at)}
+                  <div>{formatShortDate(item.created_at)}</div>
+                  {isActionable && (
+                    <div
+                      className={
+                        ageing.isOverdue
+                          ? "text-[#8F2822] dark:text-[#F09A94] font-semibold"
+                          : "text-muted-foreground"
+                      }
+                    >
+                      Waiting {ageing.label} (SLA {ageing.targetHours}h)
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -605,18 +707,23 @@ export default function HumanReviewPage() {
           </PageCard>
         )}
 
-        {hasMore && (
-          <div className="flex justify-center pt-2">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            Loaded <strong className="text-foreground">{allItems.length}</strong> review item{allItems.length === 1 ? "" : "s"}
+            {dbCounts ? ` of ${dbCounts.total.toLocaleString("en-IN")} total in database` : ""}
+          </span>
+          {hasMore && (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setLoadedLimit((prev) => prev + PAGE_STEP)}
+              disabled={loadingMore}
+              onClick={() => void handleLoadMore()}
             >
-              Load More Queue Items
+              {loadingMore ? "Loading next page..." : "Load More Review Items"}
             </Button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Full Verification & Decision Workspace Modal */}
