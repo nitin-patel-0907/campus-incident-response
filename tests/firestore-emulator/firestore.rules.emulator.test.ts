@@ -7,6 +7,7 @@ import {
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
 import {
+  Timestamp,
   collection,
   deleteDoc,
   doc,
@@ -325,5 +326,102 @@ describe("Firestore Security Rules Emulator Suite", () => {
 
     await assertFails(getDocs(collection(guestA, "counters")));
     await assertFails(deleteDoc(doc(guestA, "counters", "2026")));
+  });
+
+  it("13. allows past createdAt ONLY for verified admin creating isSampleData==true records within 45 days", async () => {
+    const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+      email_verified: true,
+      firebase: { sign_in_provider: "password" },
+    }).firestore();
+    const guestDb = testEnv.authenticatedContext("guest-backdate", {
+      firebase: { sign_in_provider: "anonymous" },
+    }).firestore();
+
+    const dayMs = 86_400_000;
+    const validPastTs = Timestamp.fromMillis(Date.now() - 10 * dayMs);
+    const tooOldTs = Timestamp.fromMillis(Date.now() - 60 * dayMs);
+    const futureTs = Timestamp.fromMillis(Date.now() + 2 * dayMs);
+    const statusKey = "a".repeat(64);
+    const statusKeyFail = "b".repeat(64);
+
+    // Valid admin backdated sample incident + publicStatus + reviewQueue succeeds
+    const validBatch = writeBatch(adminDb);
+    validBatch.set(doc(adminDb, "counters", "2026"), { last: 1, lastIncidentId: "CIR-2026-000001" });
+    validBatch.set(
+      doc(adminDb, "incidents", "CIR-2026-000001"),
+      baseIncident("CIR-2026-000001", ADMIN_UID, {
+        isSampleData: true,
+        severity: "high",
+        priority: "high",
+        humanReviewRequired: true,
+        publicStatusKey: statusKey,
+        createdAt: validPastTs,
+      })
+    );
+    validBatch.set(doc(adminDb, "publicStatus", statusKey), {
+      statusKey,
+      incidentId: "CIR-2026-000001",
+      ownerId: ADMIN_UID,
+      status: "unresolved",
+      incidentType: "maintenance",
+      severity: "high",
+      location: "Academic Block A",
+      statusNote: "Sample received.",
+      createdAt: validPastTs,
+      updatedAt: serverTimestamp(),
+    });
+    validBatch.set(doc(adminDb, "reviewQueue", "CIR-2026-000001"), {
+      ...baseReview("CIR-2026-000001", ADMIN_UID),
+      createdAt: validPastTs,
+    });
+    await assertSucceeds(validBatch.commit());
+
+    // Admin backdating a NON-sample incident must fail
+    const nonSampleBatch = writeBatch(adminDb);
+    nonSampleBatch.set(doc(adminDb, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    nonSampleBatch.set(
+      doc(adminDb, "incidents", "CIR-2026-000002"),
+      baseIncident("CIR-2026-000002", ADMIN_UID, {
+        createdAt: validPastTs,
+      })
+    );
+    await assertFails(nonSampleBatch.commit());
+
+    // Admin backdating >46 days ago must fail
+    const tooOldBatch = writeBatch(adminDb);
+    tooOldBatch.set(doc(adminDb, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    tooOldBatch.set(
+      doc(adminDb, "incidents", "CIR-2026-000002"),
+      baseIncident("CIR-2026-000002", ADMIN_UID, {
+        isSampleData: true,
+        createdAt: tooOldTs,
+      })
+    );
+    await assertFails(tooOldBatch.commit());
+
+    // Admin setting a future createdAt on sample must fail
+    const futureBatch = writeBatch(adminDb);
+    futureBatch.set(doc(adminDb, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    futureBatch.set(
+      doc(adminDb, "incidents", "CIR-2026-000002"),
+      baseIncident("CIR-2026-000002", ADMIN_UID, {
+        isSampleData: true,
+        createdAt: futureTs,
+      })
+    );
+    await assertFails(futureBatch.commit());
+
+    // Guest backdating (even trying isSampleData: true) must fail
+    const guestBatch = writeBatch(guestDb);
+    guestBatch.set(doc(guestDb, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    guestBatch.set(
+      doc(guestDb, "incidents", "CIR-2026-000002"),
+      baseIncident("CIR-2026-000002", "guest-backdate", {
+        isSampleData: true,
+        publicStatusKey: statusKeyFail,
+        createdAt: validPastTs,
+      })
+    );
+    await assertFails(guestBatch.commit());
   });
 });

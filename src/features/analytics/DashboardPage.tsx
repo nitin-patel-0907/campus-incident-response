@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { toast } from "sonner";
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
-  Database,
   FilePlus2,
   FileText,
   History,
@@ -33,10 +30,7 @@ import {
   YAxis,
 } from "recharts";
 import { useAuth } from "@/features/auth/FirebaseProvider";
-import {
-  buildDashboardAnalyticsFromIncidents,
-  seedSampleIncidentsToFirestore,
-} from "@/lib/firebase/analyticsRepository";
+import { buildDashboardAnalyticsFromIncidents } from "@/lib/firebase/analyticsRepository";
 import { fetchAuditLogs } from "@/lib/firebase/auditRepository";
 import {
   fetchAdminKpiCounts,
@@ -80,8 +74,7 @@ const SEVERITY_RANK: Record<string, number> = {
 
 export default function DashboardPage() {
   const { user, isAdmin } = useAuth();
-  const queryClient = useQueryClient();
-  const [seeding, setSeeding] = useState(false);
+  const [hideSamples, setHideSamples] = useState(false);
   const [incidents, setIncidents] = useState<FirestoreIncidentRecord[]>([]);
   const [totalStoredCount, setTotalStoredCount] = useState(0);
   const [adminKpiCounts, setAdminKpiCounts] = useState<AdminKpiCounts | null>(null);
@@ -113,7 +106,7 @@ export default function DashboardPage() {
       });
 
     if (isAdmin) {
-      void fetchAdminKpiCounts({ includeSampleData: false })
+      void fetchAdminKpiCounts({ includeSampleData: !hideSamples })
         .then((counts) => setAdminKpiCounts(counts))
         .catch(() => {
           // Falls back transparently to recent-window metrics if count query fails
@@ -146,47 +139,27 @@ export default function DashboardPage() {
     });
 
     return () => unsubscribe();
-  }, [user?.uid, isAdmin, retryCount]);
+  }, [user?.uid, isAdmin, retryCount, hideSamples]);
 
-  const productionIncidents = useMemo(
-    () => incidents.filter((inc) => !inc.isSampleData),
+  const loadedSampleCount = useMemo(
+    () => incidents.filter((inc) => inc.isSampleData).length,
     [incidents]
+  );
+
+  const visibleIncidents = useMemo(
+    () => (hideSamples ? incidents.filter((inc) => !inc.isSampleData) : incidents),
+    [incidents, hideSamples]
   );
 
   const data = useMemo(
     () =>
       buildDashboardAnalyticsFromIncidents(
-        productionIncidents,
+        visibleIncidents,
         Math.max(totalStoredCount, incidents.length),
         auditTrail
       ),
-    [productionIncidents, totalStoredCount, incidents.length, auditTrail]
+    [visibleIncidents, totalStoredCount, incidents.length, auditTrail]
   );
-
-  const handleSeedSamples = async () => {
-    if (!user?.uid || !isAdmin) return;
-    setSeeding(true);
-    try {
-      const result = await seedSampleIncidentsToFirestore(user.uid);
-      if (result.created === 0) {
-        toast.info(`All ${result.skipped} sample records are already present.`);
-      } else {
-        toast.success(
-          `Loaded ${result.created} sample record${result.created === 1 ? "" : "s"}${
-            result.skipped > 0 ? ` (${result.skipped} already present)` : ""
-          }.`
-        );
-      }
-      queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
-      queryClient.invalidateQueries({ queryKey: ["incident-history"] });
-      queryClient.invalidateQueries({ queryKey: ["review-queue"] });
-      queryClient.invalidateQueries({ queryKey: ["insights-data"] });
-    } catch (err) {
-      toast.error(formatUserFriendlyError(err, "Failed to load sample records."));
-    } finally {
-      setSeeding(false);
-    }
-  };
 
   if (user?.uid && isLoading) {
     return <DashboardSkeleton cards={isAdmin ? 5 : 3} />;
@@ -418,7 +391,7 @@ export default function DashboardPage() {
     incidents: Number(distributions.severity?.[sev] || 0),
   }));
 
-  const activePriority = [...productionIncidents]
+  const activePriority = [...visibleIncidents]
     .filter((inc) => inc.status === "unresolved" || inc.status === "in_progress")
     .sort((a, b) => {
       const rankDiff =
@@ -429,7 +402,7 @@ export default function DashboardPage() {
     });
 
   const isRecentWindow = totalStoredCount > incidents.length;
-  const resolvedDurations = productionIncidents
+  const resolvedDurations = visibleIncidents
     .filter((inc) => inc.status === "resolved" && inc.resolvedAt && inc.created_at)
     .map(
       (inc) =>
@@ -446,15 +419,18 @@ export default function DashboardPage() {
           resolvedDurations[resolvedDurations.length / 2]) /
         2;
 
+  const sampleCount = Math.max(adminKpiCounts?.sampleComplaintsCount || 0, loadedSampleCount);
   const exactTotal = adminKpiCounts ? adminKpiCounts.totalComplaints : stats.total_incidents;
   const exactPending = adminKpiCounts ? adminKpiCounts.pendingComplaints : stats.in_progress;
   const exactHighCritical = adminKpiCounts
     ? adminKpiCounts.highCriticalComplaints
     : stats.high_severity;
   const exactResolved = adminKpiCounts ? adminKpiCounts.resolvedComplaints : stats.resolved;
-  const sampleExcludedNote =
-    adminKpiCounts && adminKpiCounts.sampleComplaintsCount > 0
-      ? ` (${adminKpiCounts.sampleComplaintsCount} sample excluded)`
+  const sampleNote =
+    sampleCount > 0
+      ? hideSamples
+        ? ` (${sampleCount} sample hidden)`
+        : ` (incl. ${sampleCount} sample)`
       : "";
 
   const resolvedTotal = adminKpiCounts ? exactResolved : distributions.status.resolved;
@@ -469,7 +445,7 @@ export default function DashboardPage() {
       label: "Total Complaints",
       value: exactTotal,
       change: adminKpiCounts
-        ? `Exact DB-wide count${sampleExcludedNote}`
+        ? `Exact DB-wide count${sampleNote}`
         : `${trends.total_change} (latest ${incidents.length})`,
       icon: Activity,
       accent: "text-foreground bg-beige border-border",
@@ -521,18 +497,6 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {stats.total_stored_count === 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-[44px] sm:min-h-[36px]"
-              disabled={seeding}
-              onClick={() => void handleSeedSamples()}
-            >
-              <Database className="h-4 w-4 text-primary" />
-              {seeding ? "Loading..." : "Load Sample Data (Admin)"}
-            </Button>
-          )}
           <Button asChild className="min-h-[44px] sm:min-h-[36px]">
             <Link to="/report">
               <FilePlus2 className="h-4 w-4" />
@@ -541,6 +505,33 @@ export default function DashboardPage() {
           </Button>
         </div>
       </div>
+
+      {sampleCount > 0 && (
+        <div className="p-3 rounded-xl border border-warning/40 bg-warning/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-foreground">
+          <span>
+            {hideSamples ? (
+              <>
+                <strong>Sample data hidden:</strong> {sampleCount} sample complaint
+                {sampleCount === 1 ? "" : "s"} excluded from dashboard figures.
+              </>
+            ) : (
+              <>
+                <strong>Includes sample data:</strong> {sampleCount} sample complaint
+                {sampleCount === 1 ? "" : "s"} are included in dashboard figures.
+              </>
+            )}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setHideSamples((prev) => !prev)}
+            className="shrink-0 min-h-[34px]"
+          >
+            {hideSamples ? "Show sample data" : "Hide sample data"}
+          </Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {statCards.map((card) => {
@@ -956,7 +947,7 @@ export default function DashboardPage() {
               {recent_incidents.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-muted-foreground">
-                    No incidents stored yet. Submit a report or load sample data above.
+                    No incidents stored yet. Submit a complaint or load sample data from Admin &gt; Danger Zone.
                   </td>
                 </tr>
               )}

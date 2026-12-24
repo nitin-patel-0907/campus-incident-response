@@ -1,5 +1,3 @@
-import { doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
-import { OperationType, getAdminDb, handleFirestoreError } from "@/lib/firebase/client";
 import { fetchAuditLogs } from "@/lib/firebase/auditRepository";
 import {
   fetchAllMatchingIncidents,
@@ -16,7 +14,6 @@ import {
   formatShortDate,
   toIstDateKey,
 } from "@/lib/utils/cn";
-import { getSuggestedActions } from "@/lib/validation/incidentEngine";
 
 export interface TrendBucket {
   key: string;
@@ -532,137 +529,4 @@ export async function fetchInsightsFromFirestore(params: {
     dateFrom: params.filters?.dateFrom,
     dateTo: params.filters?.dateTo,
   });
-}
-
-/**
- * Admin-only, idempotent sample loader routed through the isolated admin Firestore instance.
- * Sample records are tagged with `isSampleData: true` and excluded from production analytics by default.
- */
-export async function seedSampleIncidentsToFirestore(
-  uid: string
-): Promise<{ created: number; skipped: number }> {
-  const adminDb = getAdminDb();
-  const samples = [
-    {
-      incidentId: "SEED-THEFT-001",
-      incidentType: "theft" as const,
-      severity: "medium" as const,
-      priority: "medium" as const,
-      location: "Central Library",
-      description: "[Sample Data] Unattended laptop bag reported missing from the 3rd floor reading room.",
-      humanReviewRequired: true,
-      reviewReasons: ["Sample record: property loss verification"],
-    },
-    {
-      incidentId: "SEED-MED-002",
-      incidentType: "medical" as const,
-      severity: "high" as const,
-      priority: "high" as const,
-      location: "Academic Block A",
-      description: "[Sample Data] Student slipped on wet staircase near Room 204 and required first aid from Campus Health Centre.",
-      humanReviewRequired: true,
-      reviewReasons: ["Elevated severity level: HIGH"],
-    },
-    {
-      incidentId: "SEED-SAFETY-003",
-      incidentType: "maintenance" as const,
-      severity: "low" as const,
-      priority: "low" as const,
-      location: "Parking Area",
-      description: "[Sample Data] Two overhead lights flickering near the two-wheeler parking exit during evening hours.",
-      humanReviewRequired: false,
-      reviewReasons: [],
-    },
-    {
-      incidentId: "SEED-HARASS-004",
-      incidentType: "harassment" as const,
-      severity: "high" as const,
-      priority: "high" as const,
-      location: "Boys Hostel",
-      description: "[Sample Data] Repeated verbal harassment reported near the hostel entrance corridor.",
-      humanReviewRequired: true,
-      reviewReasons: [
-        "Sensitive harassment complaint requires administrator review",
-        "Elevated severity level: HIGH",
-      ],
-    },
-  ];
-
-  try {
-    const existingSnaps = await Promise.all(
-      samples.map((s) => getDoc(doc(adminDb, "incidents", s.incidentId)))
-    );
-
-    const batch = writeBatch(adminDb);
-    let created = 0;
-    let skipped = 0;
-
-    samples.forEach((s, idx) => {
-      if (existingSnaps[idx].exists()) {
-        skipped += 1;
-        return;
-      }
-
-      created += 1;
-      batch.set(doc(adminDb, "incidents", s.incidentId), {
-        incidentId: s.incidentId,
-        ownerId: uid,
-        incidentType: s.incidentType,
-        severity: s.severity,
-        priority: s.priority,
-        location: s.location,
-        description: s.description,
-        status: "unresolved",
-        anonymous: false,
-        humanReviewRequired: s.humanReviewRequired,
-        reviewReasons: s.reviewReasons,
-        reviewExplanation: s.humanReviewRequired
-          ? `Sample complaint ${s.incidentId} queued for administrator review.`
-          : "",
-        immediateActions: getSuggestedActions(s.incidentType, s.location, s.severity),
-        resolutionReason: "Sample data — awaiting administrator review",
-        source: "heuristic_fallback",
-        isSampleData: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      if (s.humanReviewRequired) {
-        batch.set(doc(adminDb, "reviewQueue", s.incidentId), {
-          incidentId: s.incidentId,
-          ownerId: uid,
-          status: "pending",
-          priority: s.severity === "high" ? "high" : "medium",
-          incidentType: s.incidentType,
-          location: s.location,
-          descriptionSummary: s.description,
-          explanation: `Sample complaint ${s.incidentId} flagged for administrator review.`,
-          reasons: s.reviewReasons,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    });
-
-    if (created > 0) {
-      const logId = `LOG-SEED-${Date.now()}`;
-      batch.set(doc(adminDb, "auditLogs", logId), {
-        logId,
-        ownerId: uid,
-        incidentId: "SEED-THEFT-001",
-        action: "Sample Records Loaded",
-        complianceStatus: "Sample Data",
-        status: "unresolved",
-        details: `Loaded ${created} sample record${created === 1 ? "" : "s"} (${skipped} already present).`,
-        automated: false,
-        policiesChecked: ["Admin Sample Seeding"],
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-    }
-
-    return { created, skipped };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, "incidents");
-  }
 }

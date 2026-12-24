@@ -107,6 +107,12 @@ export function AdminComplaintDrawer({
               label={incident.anonymous ? "Anonymous" : "Identified"}
               className="bg-muted text-foreground border-border"
             />
+            {incident.isSampleData && (
+              <StatusBadge
+                label="Sample"
+                className="bg-beige text-beige-foreground border-border"
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

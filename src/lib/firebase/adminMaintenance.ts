@@ -323,7 +323,11 @@ export async function purgeAllComplaintsInFirestore(params: {
       BLUEPRINT_LIMITS.actionDetailsMax
     ),
     automated: false,
-    policiesChecked: ["CSV Backup Reminder", "Password Reauth", "Audit Trail Preserved"],
+    policiesChecked: [
+      "CSV Backup Exported",
+      "Password Reauthentication",
+      "Batched Record Deletion",
+    ],
     createdAt: serverTimestamp(),
   });
   await batch.commit();
@@ -394,7 +398,11 @@ export async function deleteResolvedOlderThanInFirestore(params: {
       BLUEPRINT_LIMITS.actionDetailsMax
     ),
     automated: false,
-    policiesChecked: ["Retention Cleanup"],
+    policiesChecked: [
+      "Password Reauthentication",
+      "Retention Window Filter",
+      "Batched Record Deletion",
+    ],
     createdAt: serverTimestamp(),
   });
   await batch.commit();

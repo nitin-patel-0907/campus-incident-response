@@ -81,6 +81,7 @@ export default function InsightsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [locationFilter, setLocationFilter] = useState("all");
   const [granularity, setGranularity] = useState<Granularity>("daily");
+  const [hideSamples, setHideSamples] = useState(false);
 
   const filters: IncidentQueryFilters = useMemo(
     () => ({
@@ -90,9 +91,9 @@ export default function InsightsPage() {
       severity: severityFilter,
       status: statusFilter,
       location: locationFilter,
-      includeSampleData: false,
+      includeSampleData: !hideSamples,
     }),
-    [dateFrom, dateTo, categoryFilter, severityFilter, statusFilter, locationFilter]
+    [dateFrom, dateTo, categoryFilter, severityFilter, statusFilter, locationFilter, hideSamples]
   );
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
@@ -174,6 +175,35 @@ export default function InsightsPage() {
           Institutional reporting calculated directly from stored Firestore complaint records (Asia/Kolkata IST).
         </p>
       </div>
+
+      {data_quality.sample_database_count > 0 && (
+        <div className="p-3 rounded-xl border border-warning/40 bg-warning/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-foreground">
+          <span>
+            {hideSamples ? (
+              <>
+                <strong>Sample data hidden:</strong> {data_quality.sample_database_count} sample
+                complaint{data_quality.sample_database_count === 1 ? "" : "s"} excluded from charts
+                and KPIs.
+              </>
+            ) : (
+              <>
+                <strong>Includes sample data:</strong> {data_quality.sample_database_count} sample
+                complaint{data_quality.sample_database_count === 1 ? "" : "s"} are included in these
+                charts and KPIs.
+              </>
+            )}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setHideSamples((prev) => !prev)}
+            className="shrink-0 min-h-[34px]"
+          >
+            {hideSamples ? "Show sample data" : "Hide sample data"}
+          </Button>
+        </div>
+      )}
 
       {/* Filters Bar */}
       <PageCard className="p-4 space-y-3">
@@ -296,12 +326,17 @@ export default function InsightsPage() {
                 (Server filters: {data_quality.server_constraints_applied.join(", ")}.)
               </span>
             )}
-            {!data_quality.include_sample_data && data_quality.sample_database_count > 0 && (
+            {data_quality.sample_database_count > 0 && (
               <>
                 {" "}
                 <span className="text-muted-foreground">
-                  ({data_quality.sample_database_count} sample record
-                  {data_quality.sample_database_count === 1 ? "" : "s"} in DB excluded from analytics.)
+                  {data_quality.include_sample_data
+                    ? `(Includes ${data_quality.sample_database_count} sample record${
+                        data_quality.sample_database_count === 1 ? "" : "s"
+                      }.)`
+                    : `(${data_quality.sample_database_count} sample record${
+                        data_quality.sample_database_count === 1 ? "" : "s"
+                      } hidden.)`}
                 </span>
               </>
             )}

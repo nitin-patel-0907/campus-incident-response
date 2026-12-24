@@ -34,6 +34,12 @@ service cloud.firestore {
         request.auth.uid == 'p4Qhix5KslPVo2Z49hLJHyiAJF12';
     }
 
+    function isValidSampleBackdate(ts) {
+      return ts is timestamp &&
+        ts <= request.time &&
+        ts >= request.time - duration.value(46, 'd');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -395,7 +401,13 @@ service cloud.firestore {
           (!(incoming().severity in ['high', 'critical']) && !(incoming().incidentType in ['ragging', 'sexual_harassment', 'harassment'])) ||
           existsAfter(/databases/$(database)/documents/reviewQueue/$(incidentId))
         ) &&
-        incoming().createdAt == request.time &&
+        (
+          incoming().createdAt == request.time ||
+          (isAdmin() &&
+            'isSampleData' in incoming() &&
+            incoming().isSampleData == true &&
+            isValidSampleBackdate(incoming().createdAt))
+        ) &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() &&
         isValidId(incidentId) &&
@@ -486,7 +498,12 @@ service cloud.firestore {
         incoming().ownerId == request.auth.uid &&
         incoming().status == 'unresolved' &&
         !('resolvedAt' in incoming()) &&
-        incoming().createdAt == request.time &&
+        (
+          incoming().createdAt == request.time ||
+          (isAdmin() &&
+            getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.get('isSampleData', false) == true &&
+            isValidSampleBackdate(incoming().createdAt))
+        ) &&
         incoming().updatedAt == request.time &&
         getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.ownerId == request.auth.uid &&
         getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.publicStatusKey == statusKey;
@@ -517,7 +534,12 @@ service cloud.firestore {
         incoming().incidentId == incidentId &&
         incoming().ownerId == request.auth.uid &&
         incoming().status == 'pending' &&
-        incoming().createdAt == request.time &&
+        (
+          incoming().createdAt == request.time ||
+          (isAdmin() &&
+            getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.get('isSampleData', false) == true &&
+            isValidSampleBackdate(incoming().createdAt))
+        ) &&
         incoming().updatedAt == request.time &&
         getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId == request.auth.uid
       ) || (
@@ -527,7 +549,11 @@ service cloud.firestore {
         incoming().incidentId == incidentId &&
         incoming().status in ['pending', 'in_review', 'escalated'] &&
         incoming().reviewerUid == request.auth.uid &&
-        incoming().createdAt == request.time &&
+        (
+          incoming().createdAt == request.time ||
+          (getAfter(/databases/$(database)/documents/incidents/$(incidentId)).data.get('isSampleData', false) == true &&
+            isValidSampleBackdate(incoming().createdAt))
+        ) &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/incidents/$(incidentId)) &&
         incoming().ownerId == get(/databases/$(database)/documents/incidents/$(incidentId)).data.ownerId

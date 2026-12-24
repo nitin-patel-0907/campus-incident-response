@@ -149,6 +149,24 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).toMatch(/match \/auditLogs\/\{logId\}[\s\S]*allow update, delete:\s*if false;/);
   });
 
+  it("allows past createdAt ONLY for verified admin creating isSampleData records", () => {
+    expect(rules).toContain("function isValidSampleBackdate(ts)");
+    expect(rules).toContain("ts <= request.time");
+    expect(rules).toContain("ts >= request.time - duration.value(46, 'd')");
+    expect(rules).toMatch(
+      /match \/incidents\/\{incidentId\}[\s\S]*incoming\(\)\.createdAt == request\.time \|\|[\s\S]*isAdmin\(\) &&[\s\S]*'isSampleData' in incoming\(\) &&[\s\S]*incoming\(\)\.isSampleData == true &&[\s\S]*isValidSampleBackdate\(incoming\(\)\.createdAt\)/
+    );
+    expect(rules).toMatch(
+      /match \/publicStatus\/\{statusKey\}[\s\S]*getAfter\(\/databases\/\$\(database\)\/documents\/incidents\/\$\(incoming\(\)\.incidentId\)\)\.data\.get\('isSampleData', false\) == true &&[\s\S]*isValidSampleBackdate\(incoming\(\)\.createdAt\)/
+    );
+    expect(rules).toMatch(
+      /match \/reviewQueue\/\{incidentId\}[\s\S]*getAfter\(\/databases\/\$\(database\)\/documents\/incidents\/\$\(incidentId\)\)\.data\.get\('isSampleData', false\) == true &&[\s\S]*isValidSampleBackdate\(incoming\(\)\.createdAt\)/
+    );
+    expect(rules).toMatch(
+      /match \/private\/\{docId\}[\s\S]*allow delete: if isAdmin\(\) && isValidId\(incidentId\) && docId == 'reporter';/
+    );
+  });
+
   it("prevents client bundle source from hardcoding personal admin email or leaking PII in error logs", () => {
     const clientTs = fs.readFileSync(
       path.resolve(process.cwd(), "src/lib/firebase/client.ts"),

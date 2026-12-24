@@ -119,6 +119,7 @@ export default function AdminPanelPage() {
   const [allRecords, setAllRecords] = useState<FirestoreIncidentRecord[]>([]);
   const [kpiCounts, setKpiCounts] = useState<AdminKpiCounts | null>(null);
   const [kpiError, setKpiError] = useState<string | null>(null);
+  const [hideSamples, setHideSamples] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -145,9 +146,9 @@ export default function AdminPanelPage() {
       dateFrom: dateFrom || undefined,
       dateTo: dateTo || undefined,
       search: searchTerm.trim() || undefined,
-      includeSampleData: false,
+      includeSampleData: !hideSamples,
     }),
-    [categoryFilter, severityFilter, locationFilter, dateFrom, dateTo, searchTerm]
+    [categoryFilter, severityFilter, locationFilter, dateFrom, dateTo, searchTerm, hideSamples]
   );
 
   const loadData = useCallback(async () => {
@@ -164,7 +165,7 @@ export default function AdminPanelPage() {
           filters: baseFilters,
           maxRecords: null,
         }),
-        fetchAdminKpiCounts({ includeSampleData: false }),
+        fetchAdminKpiCounts({ includeSampleData: !hideSamples }),
       ]);
 
       if (listResult.status === "fulfilled") {
@@ -186,7 +187,7 @@ export default function AdminPanelPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [authReady, isAdmin, user?.uid, baseFilters]);
+  }, [authReady, isAdmin, user?.uid, baseFilters, hideSamples]);
 
   useEffect(() => {
     void loadData();
@@ -294,14 +295,14 @@ export default function AdminPanelPage() {
     queryClient.invalidateQueries({ queryKey: ["insights-data"] });
   };
 
-  const handleExportAllCsv = async (): Promise<boolean> => {
+  const handleExportAllCsv = async (forceIncludeSamples = false): Promise<boolean> => {
     if (!user?.uid) return false;
     setIsExporting(true);
     try {
       const result = await fetchAllMatchingIncidents({
         uid: user.uid,
         isAdmin: true,
-        filters: { includeSampleData: false },
+        filters: { includeSampleData: forceIncludeSamples || !hideSamples },
         maxRecords: null,
       });
       const csv = buildIncidentsCsv(result.rows);
@@ -572,6 +573,35 @@ export default function AdminPanelPage() {
         </div>
       </div>
 
+      {kpiCounts && kpiCounts.sampleComplaintsCount > 0 && (
+        <div className="p-3 rounded-xl border border-warning/40 bg-warning/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-foreground">
+          <span>
+            {hideSamples ? (
+              <>
+                <strong>Sample data hidden:</strong> {kpiCounts.sampleComplaintsCount} sample
+                complaint{kpiCounts.sampleComplaintsCount === 1 ? "" : "s"} excluded from KPIs and
+                lists.
+              </>
+            ) : (
+              <>
+                <strong>Includes sample data:</strong> {kpiCounts.sampleComplaintsCount} sample
+                complaint{kpiCounts.sampleComplaintsCount === 1 ? "" : "s"} are included in KPIs
+                and lists.
+              </>
+            )}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setHideSamples((prev) => !prev)}
+            className="shrink-0 min-h-[34px]"
+          >
+            {hideSamples ? "Show sample data" : "Hide sample data"}
+          </Button>
+        </div>
+      )}
+
       {kpiError && (
         <div className="p-3 rounded-lg border border-warning/35 bg-warning/10 text-xs text-foreground">
           {kpiError}
@@ -633,7 +663,7 @@ export default function AdminPanelPage() {
 
       {activeTab === "danger" && (
         <DangerZoneSection
-          onExportAllCsv={handleExportAllCsv}
+          onExportAllCsv={() => handleExportAllCsv(true)}
           onDataChanged={invalidateRelated}
         />
       )}
@@ -788,6 +818,12 @@ export default function AdminPanelPage() {
                             label={formatLabel(inc.priority || inc.severity)}
                             className={severityBadgeClass(inc.priority || inc.severity)}
                           />
+                          {inc.isSampleData && (
+                            <StatusBadge
+                              label="Sample"
+                              className="bg-beige text-beige-foreground border-border"
+                            />
+                          )}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-muted-foreground truncate max-w-[260px]">
@@ -833,10 +869,18 @@ export default function AdminPanelPage() {
                     <span className="text-sm font-medium text-foreground truncate">
                       {formatLabel(inc.incidentType)}
                     </span>
-                    <StatusBadge
-                      label={formatLabel(inc.priority || inc.severity)}
-                      className={severityBadgeClass(inc.priority || inc.severity)}
-                    />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {inc.isSampleData && (
+                        <StatusBadge
+                          label="Sample"
+                          className="bg-beige text-beige-foreground border-border"
+                        />
+                      )}
+                      <StatusBadge
+                        label={formatLabel(inc.priority || inc.severity)}
+                        className={severityBadgeClass(inc.priority || inc.severity)}
+                      />
+                    </div>
                   </div>
                   <div className="text-xs text-muted-foreground truncate">{inc.location}</div>
                 </button>
