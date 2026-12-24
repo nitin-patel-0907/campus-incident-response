@@ -7,8 +7,9 @@ import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const DashboardPage = lazy(() => import("@/features/analytics/DashboardPage"));
+const HomePage = lazy(() => import("@/features/home/HomePage"));
 const ReportIncidentPage = lazy(() => import("@/features/incidents/ReportIncidentPage"));
+const TrackComplaintPage = lazy(() => import("@/features/tracking/TrackComplaintPage"));
 const IncidentHistoryPage = lazy(() => import("@/features/history/IncidentHistoryPage"));
 const HumanReviewPage = lazy(() => import("@/features/review/HumanReviewPage"));
 const InsightsPage = lazy(() => import("@/features/analytics/InsightsPage"));
@@ -65,7 +66,7 @@ function AdminRoute({
             <Button asChild variant="outline">
               <Link to="/">
                 <ArrowLeft className="h-4 w-4" />
-                Back to Campus Safety Dashboard
+                Back to Campus Help
               </Link>
             </Button>
           </div>
@@ -85,8 +86,9 @@ export default function App() {
           <Routes>
             <Route element={<AppShell />}>
               {/* Public emergency-ready routes backed by silent anonymous Firebase auth */}
-              <Route path="/" element={<DashboardPage />} />
+              <Route path="/" element={<HomePage />} />
               <Route path="/report" element={<ReportIncidentPage />} />
+              <Route path="/track" element={<TrackComplaintPage />} />
               <Route path="/history" element={<IncidentHistoryPage />} />
 
               {/* Administrator-only routes enforced in both UI and Firestore security rules */}

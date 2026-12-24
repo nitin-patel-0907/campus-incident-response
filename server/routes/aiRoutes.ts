@@ -1,7 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { BLUEPRINT_LIMITS, clampStr } from '../../src/lib/validation/heuristics';
 import { detectImageMimeFromMagicBytes } from '../../src/lib/validation/imageValidation';
-import { createAppCheckMiddleware } from '../middleware/appCheck';
 import { createRateLimiter } from '../middleware/rateLimit';
 import {
   analyzeImageWithGeminiOrFallback,
@@ -9,14 +8,13 @@ import {
 } from '../services/geminiService';
 import { imageUploadMiddleware } from '../services/uploadService';
 
-export function createAiRouter(options?: { appCheckEnforced?: boolean }) {
+export function createAiRouter() {
   const router = Router();
-  const appCheck = createAppCheckMiddleware({ enforced: options?.appCheckEnforced });
 
   const classifyRateLimit = createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 25,
-    label: 'incident classification',
+    label: 'complaint classification',
     keyPrefix: 'classify',
   });
 
@@ -30,7 +28,6 @@ export function createAiRouter(options?: { appCheckEnforced?: boolean }) {
   router.post(
     '/api/v1/ai/classify-incident',
     classifyRateLimit,
-    appCheck,
     async (req: Request, res: Response) => {
       const rawReport = typeof req.body?.reportText === 'string' ? req.body.reportText : '';
       const reportText = clampStr(rawReport, BLUEPRINT_LIMITS.descriptionMax);
@@ -49,7 +46,6 @@ export function createAiRouter(options?: { appCheckEnforced?: boolean }) {
   router.post(
     '/api/v1/ai/analyze-image',
     imageRateLimit,
-    appCheck,
     imageUploadMiddleware.single('file'),
     async (req: Request, res: Response) => {
       const file = req.file;

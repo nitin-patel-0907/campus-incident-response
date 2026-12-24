@@ -10,30 +10,38 @@ import {
 } from "@/lib/validation/incidentEngine";
 import { submitIncidentToFirestore } from "@/lib/firebase/incidentRepository";
 import { formatUserFriendlyError } from "@/lib/utils/cn";
-import { DEFAULT_REPORT_VALUES, type ReportFormValues } from "@/features/incidents/reportSchema";
+import {
+  DEFAULT_REPORT_VALUES,
+  normalizeIndianPhone,
+  type ReportFormValues,
+} from "@/features/incidents/reportSchema";
 
 interface UseIncidentSubmissionParams {
   uid?: string | null;
   sessionError: string | null;
   form: UseFormReturn<ReportFormValues>;
   onResetLocationPicker: () => void;
+  onSubmitSuccess?: () => void;
 }
 
 /**
  * Manages incident classification, atomic Firestore submission, and optional photo inspection.
- * Draft data stays strictly in React memory (never persisted to localStorage).
+ * Form data is preserved on error so the student can retry without retyping.
  */
 export function useIncidentSubmission({
   uid,
   sessionError,
   form,
   onResetLocationPicker,
+  onSubmitSuccess,
 }: UseIncidentSubmissionParams) {
   const queryClient = useQueryClient();
   const [uploadedImages, setUploadedImages] = useState<ImageAnalysisResult[]>([]);
   const [analyzingImage, setAnalyzingImage] = useState(false);
   const [activeStep, setActiveStep] = useState<number>(-1);
   const [analyzedResult, setAnalyzedResult] = useState<AnalyzedIncidentPayload | null>(null);
+  const [trackingCode, setTrackingCode] = useState<string | null>(null);
+  const [submittedAtIso, setSubmittedAtIso] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const submitMutation = useMutation({
@@ -52,49 +60,60 @@ export function useIncidentSubmission({
         );
       }
 
+      const normalizedPhone = values.anonymous
+        ? ""
+        : normalizeIndianPhone(values.contact) ?? "";
+
       setActiveStep(0);
       const analyzed = await classifyIncident({
         report: values.report,
         incidentType: values.incidentType,
-        severity: values.severity,
+        severity: values.immediateDanger ? "critical" : "auto_detect",
         location: values.location,
         anonymous: values.anonymous,
         reporterName: values.anonymous ? undefined : values.reporterName?.trim() || undefined,
         universityId: values.anonymous ? undefined : values.universityId?.trim() || undefined,
         reporterRole: values.anonymous ? undefined : values.reporterRole,
-        contact: values.anonymous ? undefined : values.contact?.trim() || undefined,
+        contact: values.anonymous ? undefined : normalizedPhone || undefined,
         uploadedImages,
       });
 
       setActiveStep(1);
       setActiveStep(2);
 
-      await submitIncidentToFirestore({
+      const submitted = await submitIncidentToFirestore({
         uid,
         analyzed,
         reporterName: values.anonymous ? undefined : values.reporterName?.trim(),
         universityId: values.anonymous ? undefined : values.universityId?.trim(),
         reporterRole: values.anonymous ? undefined : values.reporterRole,
-        contact: values.anonymous ? undefined : values.contact?.trim() || undefined,
+        contact: values.anonymous ? undefined : normalizedPhone || undefined,
       });
 
-      return analyzed;
+      return {
+        analyzed: { ...analyzed, incidentId: submitted.incidentId },
+        trackingCode: submitted.trackingCode,
+        createdAtIso: new Date().toISOString(),
+      };
     },
-    onSuccess: (analyzed) => {
+    onSuccess: ({ analyzed, trackingCode: code, createdAtIso }) => {
       setActiveStep(3);
       setSubmitError(null);
       setAnalyzedResult(analyzed);
+      setTrackingCode(code);
+      setSubmittedAtIso(createdAtIso);
       setUploadedImages([]);
       form.reset({
         ...DEFAULT_REPORT_VALUES,
         anonymous: analyzed.anonymous,
       });
       onResetLocationPicker();
+      onSubmitSuccess?.();
 
       if (analyzed.isSpam) {
-        toast.warning(`Report ${analyzed.incidentId} saved for manual review.`);
+        toast.warning(`Complaint ${analyzed.incidentId} saved for manual review.`);
       } else {
-        toast.success(`Report ${analyzed.incidentId} confirmed and saved.`);
+        toast.success(`Complaint ${analyzed.incidentId} confirmed and saved.`);
       }
       queryClient.invalidateQueries({ queryKey: ["dashboard-analytics"] });
       queryClient.invalidateQueries({ queryKey: ["incident-history"] });
@@ -106,7 +125,7 @@ export function useIncidentSubmission({
       setActiveStep(-1);
       const friendly = formatUserFriendlyError(
         err,
-        "We could not save your report. Your entries are still on this screen — please try again."
+        "We could not save your complaint. Your entries are still on this screen — please try again."
       );
       setSubmitError(friendly);
       toast.error(friendly);
@@ -148,6 +167,14 @@ export function useIncidentSubmission({
     setUploadedImages((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const clearResult = () => {
+    setAnalyzedResult(null);
+    setTrackingCode(null);
+    setSubmittedAtIso(null);
+    setActiveStep(-1);
+    setSubmitError(null);
+  };
+
   const onSubmit = form.handleSubmit((values) => {
     if (submitMutation.isPending) return;
     submitMutation.mutate(values);
@@ -158,10 +185,13 @@ export function useIncidentSubmission({
     analyzingImage,
     activeStep,
     analyzedResult,
+    trackingCode,
+    submittedAtIso,
     submitError,
     isPending: submitMutation.isPending,
     handleImageAttach,
     removeImage,
+    clearResult,
     onSubmit,
   };
 }

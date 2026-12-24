@@ -19,6 +19,7 @@ import {
 } from "recharts";
 import { useAuth } from "@/features/auth/FirebaseProvider";
 import { CAMPUS_LOCATIONS } from "@/lib/config/campusConfig";
+import { FILTER_CATEGORY_OPTIONS } from "@/lib/validation/incidentEngine";
 import { fetchInsightsFromFirestore } from "@/lib/firebase/analyticsRepository";
 import type { IncidentQueryFilters } from "@/lib/firebase/types";
 import {
@@ -79,7 +80,6 @@ export default function InsightsPage() {
   const [severityFilter, setSeverityFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [locationFilter, setLocationFilter] = useState("all");
-  const [includeSampleData, setIncludeSampleData] = useState(false);
   const [granularity, setGranularity] = useState<Granularity>("daily");
 
   const filters: IncidentQueryFilters = useMemo(
@@ -90,9 +90,9 @@ export default function InsightsPage() {
       severity: severityFilter,
       status: statusFilter,
       location: locationFilter,
-      includeSampleData,
+      includeSampleData: false,
     }),
-    [dateFrom, dateTo, categoryFilter, severityFilter, statusFilter, locationFilter, includeSampleData]
+    [dateFrom, dateTo, categoryFilter, severityFilter, statusFilter, locationFilter]
   );
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
@@ -162,7 +162,6 @@ export default function InsightsPage() {
     setSeverityFilter("all");
     setStatusFilter("all");
     setLocationFilter("all");
-    setIncludeSampleData(false);
   };
 
   return (
@@ -201,13 +200,11 @@ export default function InsightsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Categories</SelectItem>
-                <SelectItem value="safety">Safety Hazard</SelectItem>
-                <SelectItem value="medical">Medical</SelectItem>
-                <SelectItem value="harassment">Harassment</SelectItem>
-                <SelectItem value="theft">Theft</SelectItem>
-                <SelectItem value="vandalism">Vandalism</SelectItem>
-                <SelectItem value="maintenance">Maintenance</SelectItem>
-                <SelectItem value="other">Other</SelectItem>
+                {FILTER_CATEGORY_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -265,16 +262,7 @@ export default function InsightsPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
-          <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeSampleData}
-              onChange={(e) => setIncludeSampleData(e.target.checked)}
-              className="rounded border-border accent-primary h-4 w-4"
-            />
-            Include sample data records (excluded by default from production analytics)
-          </label>
+        <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-border">
           <div className="flex items-center gap-2">
             {isFetching && <span className="text-xs text-muted-foreground">Updating...</span>}
             <Button type="button" variant="outline" size="sm" onClick={handleResetFilters}>

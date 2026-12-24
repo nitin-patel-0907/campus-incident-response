@@ -17,8 +17,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:unit": "vitest run",
-    "test:rules": "firebase emulators:exec --only firestore,auth \"vitest run --environment node tests/firestore-emulator/firestore.rules.emulator.test.ts\"",
-    "set-admin-claim": "node scripts/set-admin-claim.mjs"
+    "test:rules": "firebase emulators:exec --only firestore,auth \"vitest run --environment node tests/firestore-emulator/firestore.rules.emulator.test.ts\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -42,7 +41,6 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "firebase": "^13.5.1",
-    "firebase-admin": "^14.7.0",
     "framer-motion": "^12.38.0",
     "lucide-react": "^0.462.0",
     "multer": "^2.2.0",

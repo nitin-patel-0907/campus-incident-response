@@ -75,7 +75,22 @@
         },
         "incidentType": {
           "type": "string",
-          "enum": ["theft", "harassment", "medical", "vandalism", "safety", "maintenance", "other"]
+          "enum": [
+            "ragging",
+            "sexual_harassment",
+            "discrimination",
+            "harassment",
+            "medical",
+            "fire_electrical",
+            "theft",
+            "damage",
+            "hostel_mess_water",
+            "cyber",
+            "other",
+            "vandalism",
+            "safety",
+            "maintenance"
+          ]
         },
         "severity": {
           "type": "string",
@@ -174,6 +189,13 @@
         "isSampleData": {
           "type": "boolean",
           "description": "Admin-only flag marking explicitly loaded sample records."
+        },
+        "publicStatusKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 hash linking to publicStatus/{statusKey} for cross-device status tracking."
         },
         "createdAt": {
           "type": "string",
@@ -428,12 +450,91 @@
         }
       },
       "required": ["uid"]
+    },
+    "ComplaintCounter": {
+      "title": "ComplaintCounter",
+      "description": "Per-year sequential complaint ID counter stored in Asia/Kolkata calendar year documents.",
+      "type": "object",
+      "properties": {
+        "last": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999
+        },
+        "lastIncidentId": {
+          "type": "string",
+          "minLength": 15,
+          "maxLength": 15,
+          "pattern": "^CIR-[0-9]{4}-[0-9]{6}$"
+        }
+      },
+      "required": ["last", "lastIncidentId"]
+    },
+    "PublicStatus": {
+      "title": "PublicStatus",
+      "description": "Read-by-SHA-256-hash status record containing zero reporter identity and zero complaint description.",
+      "type": "object",
+      "properties": {
+        "statusKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "incidentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unresolved", "in_progress", "resolved", "spam"]
+        },
+        "incidentType": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "statusNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["statusKey", "incidentId", "ownerId", "status", "incidentType", "severity", "location", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Locked closed. Admin access requires verified Email/Password sign-in matching the authorized admin email."
+      "description": "Locked closed. Admin access requires verified Email/Password sign-in matching the authorized admin UID."
+    },
+    "/counters/{year}": {
+      "schema": { "$ref": "#/entities/ComplaintCounter" },
+      "description": "Per-year sequential complaint ID counter incremented strictly by +1 inside the incident submission transaction."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
@@ -453,7 +554,11 @@
     },
     "/incidentTracking/{incidentId}": {
       "schema": { "$ref": "#/entities/IncidentTracking" },
-      "description": "Client write-once salted SHA-256 tracking credential hashes; zero client reads."
+      "description": "Locked closed while legacy backend tracking is disabled on Starter Tier."
+    },
+    "/publicStatus/{statusKey}": {
+      "schema": { "$ref": "#/entities/PublicStatus" },
+      "description": "Read-only by SHA-256(incidentId:trackingCode); listing denied; zero PII or complaint description."
     },
     "/reviewQueue/{incidentId}": {
       "schema": { "$ref": "#/entities/ReviewQueueItem" },

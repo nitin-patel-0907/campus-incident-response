@@ -24,14 +24,31 @@ export const BLUEPRINT_LIMITS = {
   policiesCheckedMax: 6,
 } as const;
 
-export const ALLOWED_INCIDENT_TYPES = [
-  "theft",
+export const ACTIVE_INCIDENT_TYPES = [
+  "ragging",
+  "sexual_harassment",
+  "discrimination",
   "harassment",
   "medical",
-  "vandalism",
-  "safety",
-  "maintenance",
+  "fire_electrical",
+  "theft",
+  "damage",
+  "hostel_mess_water",
+  "cyber",
   "other",
+] as const;
+
+export const LEGACY_INCIDENT_TYPES = ["vandalism", "safety", "maintenance"] as const;
+
+export const ALLOWED_INCIDENT_TYPES = [
+  ...ACTIVE_INCIDENT_TYPES,
+  ...LEGACY_INCIDENT_TYPES,
+] as const;
+
+export const ALWAYS_REVIEW_INCIDENT_TYPES = [
+  "ragging",
+  "sexual_harassment",
+  "harassment",
 ] as const;
 
 export const ALLOWED_SEVERITIES = ["low", "medium", "high", "critical"] as const;
@@ -39,9 +56,50 @@ export const ALLOWED_PRIORITIES = ["low", "medium", "high", "critical", "urgent"
 export const ALLOWED_ROLES = ["student", "faculty", "staff", "other", "visitor"] as const;
 export const ALLOWED_CLASSIFICATION_SOURCES = ["gemini", "heuristic_fallback"] as const;
 
+export type ActiveIncidentType = (typeof ACTIVE_INCIDENT_TYPES)[number];
 export type IncidentType = (typeof ALLOWED_INCIDENT_TYPES)[number];
 export type SeverityLevel = (typeof ALLOWED_SEVERITIES)[number];
 export type PriorityLevel = (typeof ALLOWED_PRIORITIES)[number];
+
+export const CATEGORY_LABELS: Record<IncidentType, string> = {
+  ragging: "Ragging",
+  sexual_harassment: "Sexual harassment",
+  discrimination: "Caste or other discrimination",
+  harassment: "Harassment or bullying",
+  medical: "Medical",
+  fire_electrical: "Fire or electrical",
+  theft: "Theft",
+  damage: "Damage",
+  hostel_mess_water: "Hostel / Mess / Water",
+  cyber: "Cyber (fraud, fake profile)",
+  other: "Other",
+  // Legacy record display labels
+  vandalism: "Damage (legacy)",
+  safety: "Safety hazard (legacy)",
+  maintenance: "Maintenance (legacy)",
+};
+
+export const ACTIVE_CATEGORY_OPTIONS: ReadonlyArray<{ value: ActiveIncidentType; label: string }> =
+  ACTIVE_INCIDENT_TYPES.map((value) => ({ value, label: CATEGORY_LABELS[value] }));
+
+export const FILTER_CATEGORY_OPTIONS: ReadonlyArray<{ value: IncidentType; label: string }> = [
+  ...ACTIVE_INCIDENT_TYPES.map((value) => ({ value, label: CATEGORY_LABELS[value] })),
+  ...LEGACY_INCIDENT_TYPES.map((value) => ({ value, label: CATEGORY_LABELS[value] })),
+];
+
+export function getCategoryLabel(type?: string | null): string {
+  if (!type) return "Other";
+  if (type in CATEGORY_LABELS) {
+    return CATEGORY_LABELS[type as IncidentType];
+  }
+  return type
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function isAlwaysReviewCategory(type?: string | null): boolean {
+  return (ALWAYS_REVIEW_INCIDENT_TYPES as readonly string[]).includes(String(type || ""));
+}
 export type ReporterRole = (typeof ALLOWED_ROLES)[number];
 export type ClassificationSource = (typeof ALLOWED_CLASSIFICATION_SOURCES)[number];
 
@@ -130,35 +188,60 @@ const CRITICAL_EMERGENCY_PATTERNS: RegExp[] = [
 const HIGH_EMERGENCY_PATTERNS: RegExp[] = [
   /\b(emergency|urgent|help\s+me|rescue|evacuat(?:e|e?d|ion|ing)|trapped)\b/i,
   /\b(assault(?:ed|ing|s)?|attack(?:ed|ing|s)?|beat(?:en|ing)?|fight(?:ing)?|violenc(?:e|t)|mugg(?:ed|ing)?)\b/i,
-  /\b(threat(?:s|en|ened|ening)?|stalk(?:er|ing|ed|s)?|harass(?:ed|ing|ment|es)?|molest(?:ed|ing|ation)?|rape|sexual\s+assault)\b/i,
+  /\b(ragging|ragged|forced\s+to\s+strip|senior\s+torment)\b/i,
+  /\b(threat(?:s|en|ened|ening)?|stalk(?:er|ing|ed|s)?|harass(?:ed|ing|ment|es)?|molest(?:ed|ing|ation)?|rape|sexual\s+assault|grope(?:d|ing)?|eve[\s-]*teasing)\b/i,
   /\b(injur(?:y|ed|ies)|broken\s+bone|fractur(?:e|ed)|burn(?:s|ed|t)?|electrocution|electric\s+shock)\b/i,
   /\b(rob(?:bed|bery|bing|ber|s)?|burglar(?:y|s)?|kidnap(?:ped|ping)?|abduct(?:ed|ion)?)\b/i,
   /\b(intruder|trespass(?:er|ing)?|suspicious\s+package|short\s+circuit|spark(?:s|ing)?)\b/i,
-  /\b(hamla|maarpeet|marpeet|chot|ghayal|madad|bachao|bachaao|khatra|chori|dhamki|picha|chedchad|chhedchhad)\b/i,
+  /\b(hamla|maarpeet|marpeet|chot|ghayal|madad|bachao|bachaao|khatra|chori|dhamki|picha|chedchad|chhedchhad|bura\s+touch|galat\s+touch|jaati\s+suchak)\b/i,
 ];
 
-const FIRE_SAFETY_PATTERNS: RegExp[] = [
-  /\b(fires?|burning|flames?|inferno|blaze|blazing|smok(?:e|ing|y)|gas\s*leaks?|leaking\s*gas|lpg\s*leak|cylinder\s*leak|chemical\s*spill|fumes?|alarms?|evacuat(?:e|ed|ion|ing)|short\s+circuit|spark(?:s|ing)?|bombs?|explosions?|blast|guns?|gunshots?|armed|knives|knife|stab(?:bed|bing|s)?|weapons?|shoot(?:ing|er)?|aag|dhua|dhuen|dhuan|bandook|banduk|chaku|chaaku|hathiyar|goli|bam|dhamaka|khatra)\b/i,
+const RAGGING_PATTERNS: RegExp[] = [
+  /\b(ragging|ragged|anti[\s-]*ragging|senior(?:s)?\s+(?:ne|are|were|forcing|beating|forcing\s+us|humiliat)|freshers?\s+(?:forced|beaten|harass|humiliat)|forced\s+(?:to\s+strip|to\s+dance|sit[\s-]*ups|intro\s+session|slap(?:ped|ping)?))\b/i,
+  /\b(senior(?:s)?\s+tanga?\s+kar|ragging\s+ho\s+rahi|senior\s+pareshan|fresher\s+ko\s+maar)\b/i,
+];
+
+const SEXUAL_HARASSMENT_PATTERNS: RegExp[] = [
+  /\b(sexual\s+(?:harass(?:ment|ed|ing)?|assault|abuse|favou?r|comment|advance)|molest(?:ed|ation|ing)?|rape|grope(?:d|ing)?|eve[\s-]*teas(?:e|ing)|indecent|inappropriate\s+touch|unwanted\s+touch|stalk(?:er|ing|ed)?|peep(?:ing|er)|flashing|lewd|catcall(?:ing|ed)?)\b/i,
+  /\b(chedchad|chhedchhad|chedkhani|chhedkhani|bura\s+touch|galat\s+touch|ashleel|gandi\s+baat|badtameezi|picha\s+kar\s+raha|pichha\s+kar\s+raha)\b/i,
+];
+
+const DISCRIMINATION_PATTERNS: RegExp[] = [
+  /\b(discriminat(?:e|ed|ion|ing)|caste(?:ist|ism)?|slur|untouchab|dalit|sc[\s/]*st|obc|tribal|racis(?:t|m)|regionalism|xenophob|homophob|transphob|religious\s+abuse|communal|gender\s+bias|disability\s+bias|prejudice|segregat(?:e|ed|ion))\b/i,
+  /\b(jaati|jati|jaati\s+suchak|bhedbhav|bhed\s*bhav|neech\s+jaat|chamar|bhangi|dharam\s+ke\s+naam|rang\s+bhed)\b/i,
+];
+
+const FIRE_ELECTRICAL_PATTERNS: RegExp[] = [
+  /\b(fires?|burning|flames?|inferno|blaze|blazing|smok(?:e|ing|y)|gas\s*leaks?|leaking\s*gas|lpg\s*leak|cylinder\s*leak|chemical\s*spill|fumes?|alarms?|evacuat(?:e|ed|ion|ing)|short\s+circuit|spark(?:s|ing)?|electrocution|electric\s+shock|live\s+wire|open\s+wire|exposed\s+wire|fuse\s+blown|mcb\s+trip|transformer|power\s+outage|voltage\s+surge|shock\s+lag|wiring\s+burn)\b/i,
+  /\b(bombs?|explosions?|blast|guns?|gunshots?|armed|knives|knife|stab(?:bed|bing|s)?|weapons?|shoot(?:ing|er)?)\b/i,
+  /\b(aag|dhua|dhuen|dhuan|bijli|current\s+lag|karant|taar\s+jala|bandook|banduk|chaku|chaaku|hathiyar|goli|bam|dhamaka|khatra)\b/i,
 ];
 
 const MEDICAL_PATTERNS: RegExp[] = [
-  /\b(medical|injur(?:y|ed|ies)|unconscious|unresponsive|collaps(?:e|ed|es|ing)|fainted|passed\s+out|seizures?|bleed(?:ing|s)?|bled|blood|not\s+breathing|stopped\s+breathing|can'?t\s+breathe|choking|cardiac|heart\s+attack|overdos(?:e|ed|ing)|poison(?:ed|ing)?|suicid(?:e|al)|self[\s-]*harm|kill\s+myself|ambulance|first\s+aid|slipped|fractur(?:e|ed)|burn(?:s|ed|t)?|saans\s+nahi|behosh|khoon|zeher|atmahatya|khudkushi|chot|ghayal)\b/i,
+  /\b(medical|injur(?:y|ed|ies)|unconscious|unresponsive|collaps(?:e|ed|es|ing)|fainted|passed\s+out|seizures?|bleed(?:ing|s)?|bled|blood|not\s+breathing|stopped\s+breathing|can'?t\s+breathe|choking|cardiac|heart\s+attack|overdos(?:e|ed|ing)|poison(?:ed|ing)?|suicid(?:e|al)|self[\s-]*harm|kill\s+myself|ambulance|first\s+aid|slipped|fractur(?:e|ed)|burn(?:s|ed|t)?|fever|food\s+poisoning|vomit(?:ing)?|chest\s+pain|saans\s+nahi|behosh|khoon|zeher|atmahatya|khudkushi|chot|ghayal|tabiyat|chakkar|ulti)\b/i,
 ];
 
 const HARASSMENT_PATTERNS: RegExp[] = [
-  /\b(harass(?:ed|ing|ment|es)?|stalk(?:er|ing|ed|s)?|threat(?:s|en|ened|ening)?|assault(?:ed|ing|s)?|attack(?:ed|ing|s)?|molest(?:ed|ing|ation)?|bullying|bullied|bully|abuse(?:d|s)?|abusive|rape|sexual|intimidation|hamla|maarpeet|marpeet|dhamki|picha|chedchad|chhedchhad)\b/i,
+  /\b(harass(?:ed|ing|ment|es)?|threat(?:s|en|ened|ening)?|assault(?:ed|ing|s)?|attack(?:ed|ing|s)?|bullying|bullied|bully|abuse(?:d|s)?|abusive|intimidation|extort(?:ion|ed|ing)?|blackmail(?:ed|ing)?|fight(?:ing)?|beat(?:en|ing)?|slap(?:ped)?|humiliat(?:e|ed|ing|ion))\b/i,
+  /\b(hamla|maarpeet|marpeet|dhamki|picha|pareshan|tanga?\s+kar|gaali|gali|ladai|jhagda|mara|pitai)\b/i,
+];
+
+const CYBER_PATTERNS: RegExp[] = [
+  /\b(cyber|online\s+(?:fraud|scam|harass|abuse|threat)|upi\s+(?:fraud|scam)|phishing|otp\s+scam|hack(?:ed|ing|er)?|fake\s+(?:profile|account|id|instagram|whatsapp)|impersonat(?:e|ed|ing|ion)|morph(?:ed|ing)?|deepfake|leaked\s+(?:photo|video|chat)|non[\s-]*consensual|intimate\s+(?:photo|video)|sextortion|telegram\s+group|whatsapp\s+leak|password\s+stolen|identity\s+theft|scam(?:mer|med)?|fraud)\b/i,
+  /\b(fake\s+id|nakli\s+account|paise\s+(?:loot|kat|fraud|thagi)|thagi|dhoka|photo\s+viral|video\s+viral|blackmail)\b/i,
 ];
 
 const THEFT_PATTERNS: RegExp[] = [
-  /\b(theft|thief|thieves|stole|stolen|steal(?:ing|s)?|rob(?:bed|bery|bing|ber|s)?|burglar(?:y|s)?|missing\s+(?:laptop|phone|wallet|bag|backpack|bike|bicycle|keys|item)|pickpocket(?:ed|ing)?|chori)\b/i,
+  /\b(theft|thief|thieves|stole|stolen|steal(?:ing|s)?|rob(?:bed|bery|bing|ber|s)?|burglar(?:y|s)?|missing\s+(?:laptop|phone|wallet|bag|backpack|bike|bicycle|keys|item|cycle|helmet)|pickpocket(?:ed|ing)?|chori|chura|gayab)\b/i,
 ];
 
-const VANDALISM_PATTERNS: RegExp[] = [
-  /\b(vandal(?:ism|ized|ize|izing|s)?|graffiti|broken\s+(?:window|glass|door|lock)|smash(?:ed|ing)?|damag(?:e|ed|ing)|defac(?:e|ed|ing)|destroy(?:ed|ing)?)\b/i,
+const DAMAGE_PATTERNS: RegExp[] = [
+  /\b(vandal(?:ism|ized|ize|izing|s)?|graffiti|broken\s+(?:window|glass|door|lock|bench|desk|chair|fan|mirror|wall|gate|cctv)|smash(?:ed|ing)?|damag(?:e|ed|ing)|defac(?:e|ed|ing)|destroy(?:ed|ing)?|tod[\s-]*phod|toot(?:a|i)?|tuta|phoda|kharab\s+kar\s+diya)\b/i,
 ];
 
-const MAINTENANCE_PATTERNS: RegExp[] = [
-  /\b(light(?:s|ing)?|flicker(?:ing)?|lamp|bulb|repair(?:s|ed|ing)?|printer|elevator|lift|water\s+leak|pipe\s+leak|toilet|restroom|ac|air\s+conditioning|heater|pothole|door\s+stuck|wi[\s-]?fi|outage|power\s+cut)\b/i,
+const HOSTEL_MESS_WATER_PATTERNS: RegExp[] = [
+  /\b(hostel|mess|canteen|food\s+quality|stale\s+food|insect\s+in\s+food|hair\s+in\s+food|cockroach|rotten\s+food|water\s+(?:leak|supply|shortage|dirty|problem|cooler|filter|purifier|ro\b)|drinking\s+water|no\s+water|pipe\s+leak|toilet|washroom|restroom|bathroom|flush|sewage|drain|clogged|unhygienic|dirty\s+room|room\s+allotment|warden|curfew|light(?:s|ing)?|flicker(?:ing)?|lamp|bulb|repair(?:s|ed|ing)?|elevator|lift|ac\b|air\s+conditioning|heater|pothole|door\s+stuck|wi[\s-]?fi|internet|fan\s+not\s+working|geyser)\b/i,
+  /\b(paani|pani|ganda\s+paani|paani\s+nahi|khana|khane\s+me|keeda|baasi\s+khana|ganda\s+khana|safai|gandagi|nali|bathroom|pankha|bijli\s+nahi|kamra|hostel\s+me)\b/i,
 ];
 
 const LOCATION_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
@@ -268,11 +351,36 @@ export function getSuggestedActions(
       : [];
 
   switch (incidentType) {
+    case "ragging":
+      return [
+        ...prefixUrgent,
+        clampStr("Call the UGC National Anti-Ragging Helpline at 1800-180-5522 (24x7, toll-free) or 112 if anyone is unsafe.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Move to a safe, populated place near a faculty office, warden desk, or security post.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Save messages, call logs, dates, and names of witnesses without confronting the seniors.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("This complaint is automatically queued for confidential human review.", BLUEPRINT_LIMITS.listItemMax),
+      ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
+
+    case "sexual_harassment":
+      return [
+        ...prefixUrgent,
+        clampStr("If unsafe right now, call 112 or Women's Helpline 181 immediately.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Move to a safe, well-lit area with trusted friends, staff, or campus security.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Keep screenshots, messages, dates, and witness details safe. This report is queued for confidential review by the Internal Complaints Committee (ICC) process.", BLUEPRINT_LIMITS.listItemMax),
+      ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
+
+    case "discrimination":
+      return [
+        ...prefixUrgent,
+        clampStr("Save any messages, notices, screenshots, dates, and witness details carefully.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Move away from any confrontation and speak with a trusted faculty advisor or student welfare officer if comfortable.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("A campus administrator will review this complaint privately and coordinate appropriate committee action.", BLUEPRINT_LIMITS.listItemMax),
+      ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
+
     case "medical":
       return [
         ...prefixUrgent,
         clampStr(`Stay with the person at ${loc} if it is safe, and do not move them unless they are in immediate danger.`, BLUEPRINT_LIMITS.listItemMax),
-        clampStr("Keep doorways and walkways clear so first responders can reach the scene quickly.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Keep doorways and walkways clear so ambulance or health centre staff can reach quickly.", BLUEPRINT_LIMITS.listItemMax),
         clampStr("Have someone note the time symptoms began and meet responders at the nearest entrance.", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
 
@@ -281,39 +389,50 @@ export function getSuggestedActions(
         ...prefixUrgent,
         clampStr("Move to a well-lit, populated area or near a staff desk if you feel unsafe.", BLUEPRINT_LIMITS.listItemMax),
         clampStr("Preserve relevant messages, screenshots, dates, and witness names without confronting the person.", BLUEPRINT_LIMITS.listItemMax),
-        clampStr("An administrator will review this report privately and coordinate follow-up support.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("This complaint is automatically queued for private human review.", BLUEPRINT_LIMITS.listItemMax),
+      ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
+
+    case "cyber":
+      return [
+        ...prefixUrgent,
+        clampStr("For financial fraud or online abuse, call Cyber Crime Helpline 1930 or report at cybercrime.gov.in.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Do not delete messages, links, transaction IDs, or fake profile screenshots — save them as proof.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Change passwords, enable two-step verification, and block the account after saving screenshots.", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
 
     case "theft":
       return [
         ...prefixUrgent,
         clampStr(`Leave the area at ${loc} undisturbed if possible until campus security can check it.`, BLUEPRINT_LIMITS.listItemMax),
-        clampStr("Write down serial numbers, device identifiers, and the last time you saw the item.", BLUEPRINT_LIMITS.listItemMax),
-        clampStr("Change passwords or lock lost devices, and notify the campus lost-and-found desk.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Write down serial numbers, IMEI, and the last time you saw the item.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Change passwords or lock lost devices, and notify the campus security or lost-and-found desk.", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
 
+    case "damage":
     case "vandalism":
       return [
         ...prefixUrgent,
         clampStr(`Avoid broken glass or damaged fixtures at ${loc} and keep others at a safe distance.`, BLUEPRINT_LIMITS.listItemMax),
-        clampStr("If safe, take a clear photo of the damage for facility records.", BLUEPRINT_LIMITS.listItemMax),
-        clampStr("Facilities or security staff will inspect the area and arrange cleanup or repairs.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("If safe, take a clear photo of the damage for campus records.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Maintenance or security staff will inspect the area and arrange cleanup or repairs.", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
 
+    case "hostel_mess_water":
     case "maintenance":
       return [
         ...prefixUrgent,
-        clampStr(`Use caution near the issue at ${loc} (e.g., avoid wet floors, dark stairwells, or faulty outlets).`, BLUEPRINT_LIMITS.listItemMax),
-        clampStr("If a hazard poses immediate risk, alert nearby building staff right away.", BLUEPRINT_LIMITS.listItemMax),
-        clampStr("This ticket will be reviewed for scheduling with campus maintenance.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr(`Avoid unsafe areas at ${loc} (such as wet floors, dark stairwells, or contaminated drinking water).`, BLUEPRINT_LIMITS.listItemMax),
+        clampStr("If this affects food safety or drinking water for many students, alert the hostel warden right away.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("This complaint will be reviewed for action with hostel, mess, or maintenance staff.", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
 
+    case "fire_electrical":
     case "safety":
       return [
         ...prefixUrgent,
-        clampStr(`Move away from immediate hazards at ${loc} and warn nearby people only if safe to do so.`, BLUEPRINT_LIMITS.listItemMax),
-        clampStr("For fire, smoke, gas leaks, or weapons, evacuate via the nearest exit — do not use elevators.", BLUEPRINT_LIMITS.listItemMax),
-        clampStr("Share clear landmark details with responders once you are in a safe location.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr(`Move away from fire, smoke, gas leaks, or live wires at ${loc} — do not use lifts or touch switches.`, BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Evacuate via the nearest safe exit and warn nearby people only if safe to do so.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("Share clear landmark details with campus security or emergency responders (112).", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
 
     case "other":
@@ -322,7 +441,7 @@ export function getSuggestedActions(
         ...prefixUrgent,
         clampStr(`Ensure you and others near ${loc} are in a safe spot.`, BLUEPRINT_LIMITS.listItemMax),
         clampStr("Note any useful details such as time, landmarks, or witnesses while fresh.", BLUEPRINT_LIMITS.listItemMax),
-        clampStr("A campus safety administrator will review this report and determine next steps.", BLUEPRINT_LIMITS.listItemMax),
+        clampStr("A campus safety administrator will review this complaint and decide next steps.", BLUEPRINT_LIMITS.listItemMax),
       ].slice(0, BLUEPRINT_LIMITS.immediateActionsMax);
   }
 }
@@ -335,28 +454,40 @@ export function classifyIncidentHeuristic(reportText: string): IncidentClassific
   const isHigh = HIGH_EMERGENCY_PATTERNS.some((re) => re.test(clamped));
   const emergencySignal = isCritical || isHigh;
 
+  const isRagging = RAGGING_PATTERNS.some((re) => re.test(clamped));
+  const isSexualHarassment = SEXUAL_HARASSMENT_PATTERNS.some((re) => re.test(clamped));
+  const isDiscrimination = DISCRIMINATION_PATTERNS.some((re) => re.test(clamped));
+  const isFireOrElectrical = FIRE_ELECTRICAL_PATTERNS.some((re) => re.test(clamped));
   const isMedical = MEDICAL_PATTERNS.some((re) => re.test(clamped));
+  const isCyber = CYBER_PATTERNS.some((re) => re.test(clamped));
   const isHarassment = HARASSMENT_PATTERNS.some((re) => re.test(clamped));
-  const isFireOrHazard = FIRE_SAFETY_PATTERNS.some((re) => re.test(clamped));
   const isTheft = THEFT_PATTERNS.some((re) => re.test(clamped));
-  const isVandalism = VANDALISM_PATTERNS.some((re) => re.test(clamped));
-  const isMaintenance = MAINTENANCE_PATTERNS.some((re) => re.test(clamped));
+  const isDamage = DAMAGE_PATTERNS.some((re) => re.test(clamped));
+  const isHostelMessWater = HOSTEL_MESS_WATER_PATTERNS.some((re) => re.test(clamped));
 
   let incidentType: IncidentType = "other";
   let matchedType = true;
 
-  if (isFireOrHazard) {
-    incidentType = "safety";
+  if (isFireOrElectrical) {
+    incidentType = "fire_electrical";
   } else if (isMedical) {
     incidentType = "medical";
+  } else if (isSexualHarassment) {
+    incidentType = "sexual_harassment";
+  } else if (isRagging) {
+    incidentType = "ragging";
+  } else if (isDiscrimination) {
+    incidentType = "discrimination";
+  } else if (isCyber) {
+    incidentType = "cyber";
   } else if (isHarassment) {
     incidentType = "harassment";
   } else if (isTheft) {
     incidentType = "theft";
-  } else if (isVandalism) {
-    incidentType = "vandalism";
-  } else if (isMaintenance) {
-    incidentType = "maintenance";
+  } else if (isDamage) {
+    incidentType = "damage";
+  } else if (isHostelMessWater) {
+    incidentType = "hostel_mess_water";
   } else {
     incidentType = "other";
     matchedType = false;
@@ -367,11 +498,11 @@ export function classifyIncidentHeuristic(reportText: string): IncidentClassific
 
   if (isCritical) {
     severity = "critical";
-  } else if (isHigh || isHarassment) {
+  } else if (isHigh || isRagging || isSexualHarassment || isHarassment || isDiscrimination) {
     severity = "high";
-  } else if (/\b(stolen|stole|robbery|broken\s+(?:window|glass|door|lock)|damaged)\b/i.test(clamped)) {
+  } else if (/\b(stolen|stole|robbery|broken\s+(?:window|glass|door|lock)|damaged|fraud|scam|hacked|leaked|morphed)\b/i.test(clamped)) {
     severity = "medium";
-  } else if (isMaintenance && !emergencySignal) {
+  } else if (isHostelMessWater && !emergencySignal) {
     severity = "low";
   } else if (!matchedType) {
     severity = "medium";
@@ -388,6 +519,7 @@ export function classifyIncidentHeuristic(reportText: string): IncidentClassific
     }
   }
 
+  const label = getCategoryLabel(incidentType);
   const reasoningSummary = spam.isSpam
     ? clampStr(
         `Basic screening noted unusual text: ${spam.reason} Saved as unresolved for staff review.`,
@@ -395,11 +527,11 @@ export function classifyIncidentHeuristic(reportText: string): IncidentClassific
       )
     : isUnsure
     ? clampStr(
-        `Automatic keyword check could not clearly categorize this report. Routed as ${severity} priority for human review.`,
+        `Automatic keyword check could not clearly categorize this complaint. Routed as ${severity} priority for human review.`,
         BLUEPRINT_LIMITS.explanationMax
       )
     : clampStr(
-        `Automatic keyword check categorized this report as ${incidentType} (${severity}) at ${location}.`,
+        `Automatic keyword check categorized this complaint as ${label} (${severity}) at ${location}.`,
         BLUEPRINT_LIMITS.explanationMax
       );
 

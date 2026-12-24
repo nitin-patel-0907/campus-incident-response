@@ -53,13 +53,13 @@ describe("buildIncidentsCsv", () => {
     const lines = buildIncidentsCsv(rows).split("\n");
     expect(lines).toHaveLength(4);
     expect(lines[1]).toBe(
-      'INC-001,theft,medium,high,Central Library,"22 Dec 2026, 15:30 IST",Identified,Gemini AI,unresolved,Laptop missing from desk'
+      'INC-001,theft,medium,high,Central Library,"22 Dec 2026, 3:30 PM IST",Identified,Gemini AI,unresolved,Laptop missing from desk'
     );
     expect(lines[2]).toBe(
-      'INC-002,safety,low,low,Parking Area,"22 Dec 2026, 16:30 IST",Anonymous,Heuristic Fallback,resolved,Flickering light fixture'
+      'INC-002,safety,low,low,Parking Area,"22 Dec 2026, 4:30 PM IST",Anonymous,Heuristic Fallback,resolved,Flickering light fixture'
     );
     expect(lines[3]).toBe(
-      'INC-003,medical,high,high,Academic Block A,"22 Dec 2026, 17:30 IST",Identified,Unknown,unresolved,Minor fall on stairs'
+      'INC-003,medical,high,high,Academic Block A,"22 Dec 2026, 5:30 PM IST",Identified,Unknown,unresolved,Minor fall on stairs'
     );
   });
 
@@ -83,7 +83,7 @@ describe("buildIncidentsCsv", () => {
     expect(csv).toBe(
       [
         EXPECTED_HEADER,
-        'INC-004,harassment,high,high,"Boys Hostel, Floor 2","22 Dec 2026, 18:30 IST",Anonymous,Gemini AI,unresolved,"Reported ""loud shouting""\nnear the east entrance, witnesses present."',
+        'INC-004,harassment,high,high,"Boys Hostel, Floor 2","22 Dec 2026, 6:30 PM IST",Anonymous,Gemini AI,unresolved,"Reported ""loud shouting""\nnear the east entrance, witnesses present."',
       ].join("\n")
     );
   });

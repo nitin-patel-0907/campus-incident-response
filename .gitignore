@@ -37,3 +37,6 @@ Thumbs.db
 *.pid
 *.seed
 .vercel/
+
+# Never commit chat attachments or screenshots
+public/assets/aistudio/

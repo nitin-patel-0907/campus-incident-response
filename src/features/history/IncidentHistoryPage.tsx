@@ -28,7 +28,7 @@ import {
   subscribeToIncidents,
 } from "@/lib/firebase/incidentRepository";
 import type { FirestoreIncidentRecord } from "@/lib/firebase/types";
-import { BLUEPRINT_LIMITS } from "@/lib/validation/incidentEngine";
+import { BLUEPRINT_LIMITS, FILTER_CATEGORY_OPTIONS } from "@/lib/validation/incidentEngine";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import {
   ErrorState,
@@ -457,13 +457,11 @@ export default function IncidentHistoryPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Categories</SelectItem>
-              <SelectItem value="theft">Theft</SelectItem>
-              <SelectItem value="harassment">Harassment</SelectItem>
-              <SelectItem value="medical">Medical</SelectItem>
-              <SelectItem value="vandalism">Vandalism</SelectItem>
-              <SelectItem value="safety">Safety Hazard</SelectItem>
-              <SelectItem value="maintenance">Maintenance</SelectItem>
-              <SelectItem value="other">Other</SelectItem>
+              {FILTER_CATEGORY_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
 

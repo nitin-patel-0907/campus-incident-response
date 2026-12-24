@@ -31,9 +31,23 @@ export interface FirestoreIncidentRecord {
   source?: "gemini" | "heuristic_fallback";
   mediaAttachments: MediaAttachmentMetadata[];
   isSampleData?: boolean;
+  publicStatusKey?: string;
   created_at: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublicStatusRecord {
+  statusKey: string;
+  incidentId: string;
+  status: "unresolved" | "in_progress" | "resolved" | "spam";
+  incidentType: string;
+  severity: string;
+  location: string;
+  statusNote?: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
 }
 
 export type ReviewDecision =
@@ -213,6 +227,8 @@ export function mapIncident(id: string, data: Record<string, any>): FirestoreInc
     source,
     mediaAttachments: mapMediaAttachments(data.mediaAttachments),
     isSampleData: Boolean(data.isSampleData),
+    publicStatusKey:
+      typeof data.publicStatusKey === "string" ? data.publicStatusKey : undefined,
     created_at: createdIso,
     createdAt: createdIso,
     updatedAt: updatedIso,

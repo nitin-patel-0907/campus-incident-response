@@ -42,14 +42,18 @@ function getIstParts(date: Date): {
 }
 
 /**
- * Formats an ISO timestamp as `DD MMM YYYY, HH:mm IST` in Asia/Kolkata timezone.
+ * Formats an ISO timestamp as `24 Dec 2026, 3:30 PM IST` in Asia/Kolkata timezone.
  */
 export function formatDateTime(value?: string): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   const p = getIstParts(date);
-  return `${p.day} ${SHORT_MONTHS[p.monthIndex]} ${p.year}, ${p.hour}:${p.minute} IST`;
+  const hour24 = Number.parseInt(p.hour, 10);
+  const suffix = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  const dayNum = Number.parseInt(p.day, 10);
+  return `${dayNum} ${SHORT_MONTHS[p.monthIndex]} ${p.year}, ${hour12}:${p.minute} ${suffix} IST`;
 }
 
 /**

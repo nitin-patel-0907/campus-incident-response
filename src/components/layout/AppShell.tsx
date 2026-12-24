@@ -8,6 +8,7 @@ import {
   Bell,
   ChevronDown,
   FilePlus2,
+  Languages,
   LogOut,
   Menu,
   Moon,
@@ -16,6 +17,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useAuth } from "@/features/auth/FirebaseProvider";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 import { fetchDashboardAnalyticsFromFirestore } from "@/lib/firebase/analyticsRepository";
 import { subscribeToIncidents } from "@/lib/firebase/incidentRepository";
 import { EmergencyBar } from "@/components/shared/EmergencyBar";
@@ -54,6 +56,7 @@ export function AppShell() {
   const [endingGuest, setEndingGuest] = useState(false);
   const [confirmEndGuestOpen, setConfirmEndGuestOpen] = useState(false);
   const { resolvedTheme, setTheme } = useTheme();
+  const { t, toggleLang } = useLanguage();
   const queryClient = useQueryClient();
   const {
     user,
@@ -200,11 +203,14 @@ export function AppShell() {
       : activeAlerts.filter((inc) => inc.severity === "critical" || inc.severity === "high")
           .length;
 
-  const currentNav = location.pathname.startsWith("/admin")
-    ? { label: "Administrator Panel" }
-    : [...OPERATIONS_NAV, ...ADMIN_EXTRA_NAV].find((item) =>
-        item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
-      );
+  const currentNavLabel = location.pathname.startsWith("/admin")
+    ? t.nav.admin
+    : (() => {
+        const match = [...OPERATIONS_NAV, ...ADMIN_EXTRA_NAV].find((item) =>
+          item.end ? location.pathname === item.to : location.pathname.startsWith(item.to)
+        );
+        return match ? t.nav[match.labelKey] || match.label : t.nav.home;
+      })();
 
   const toggleTheme = () => {
     setTheme(resolvedTheme === "dark" ? "light" : "dark");
@@ -306,16 +312,27 @@ export function AppShell() {
             </Button>
             <div className="flex items-center gap-2 min-w-0">
               <span className="hidden sm:inline text-sm text-muted-foreground whitespace-nowrap">
-                Campus Incident Response
+                {t.appName}
               </span>
               <span className="hidden sm:inline text-muted-foreground/50">/</span>
               <h1 className="text-sm sm:text-base font-semibold text-foreground truncate whitespace-nowrap">
-                {currentNav?.label || "Campus Safety Dashboard"}
+                {currentNavLabel}
               </h1>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={toggleLang}
+              aria-label="Toggle language between English and Hindi"
+              className="min-h-[36px] gap-1.5 text-xs font-medium px-2.5"
+            >
+              <Languages className="h-3.5 w-3.5 shrink-0" />
+              <span>{t.langToggleLabel}</span>
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -453,7 +470,7 @@ export function AppShell() {
                 <Button asChild size="sm" className="hidden sm:inline-flex">
                   <Link to="/report">
                     <FilePlus2 className="h-3.5 w-3.5" />
-                    Submit a Complaint
+                    {t.nav.report}
                   </Link>
                 </Button>
               )
@@ -466,6 +483,8 @@ export function AppShell() {
         {!guestUser?.uid &&
           !isAdmin &&
           sessionShortError &&
+          location.pathname !== "/" &&
+          location.pathname !== "/track" &&
           location.pathname !== "/report" &&
           location.pathname !== "/history" && (
             <SessionStatusBanner

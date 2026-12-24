@@ -1,4 +1,3 @@
-import { getAppCheckHeaders } from "@/lib/firebase/appCheck";
 import {
   ALLOWED_INCIDENT_TYPES,
   ALLOWED_SEVERITIES,
@@ -13,13 +12,20 @@ import {
   clampStr,
   classifyIncidentHeuristic,
   getSuggestedActions,
+  isAlwaysReviewCategory,
   pickHigherSeverity,
 } from "@/lib/validation/heuristics";
 
 export {
   VALID_ID_REGEX,
   BLUEPRINT_LIMITS,
+  ACTIVE_INCIDENT_TYPES,
+  LEGACY_INCIDENT_TYPES,
   ALLOWED_INCIDENT_TYPES,
+  ALWAYS_REVIEW_INCIDENT_TYPES,
+  CATEGORY_LABELS,
+  ACTIVE_CATEGORY_OPTIONS,
+  FILTER_CATEGORY_OPTIONS,
   ALLOWED_SEVERITIES,
   ALLOWED_PRIORITIES,
   ALLOWED_ROLES,
@@ -31,10 +37,13 @@ export {
   classifyIncidentHeuristic,
   analyzeImageHeuristic,
   getSuggestedActions,
+  getCategoryLabel,
+  isAlwaysReviewCategory,
   pickHigherSeverity,
 } from "@/lib/validation/heuristics";
 
 export type {
+  ActiveIncidentType,
   IncidentType,
   SeverityLevel,
   PriorityLevel,
@@ -118,11 +127,9 @@ export async function analyzeImageWithAI(file: File): Promise<ImageAnalysisResul
   try {
     const formData = new FormData();
     formData.append("file", file);
-    const appCheckHeaders = await getAppCheckHeaders();
 
     const res = await fetch("/api/v1/ai/analyze-image", {
       method: "POST",
-      headers: appCheckHeaders,
       body: formData,
     });
 
@@ -245,8 +252,17 @@ function buildAnalyzedPayload(
   if (severity === "critical" || severity === "high") {
     reviewReasons.push(`Elevated severity level: ${severity.toUpperCase()}`);
   }
-  if (incidentType === "harassment") {
-    reviewReasons.push("Sensitive harassment report requires administrator review");
+  if (isAlwaysReviewCategory(incidentType)) {
+    reviewReasons.push(
+      incidentType === "ragging"
+        ? "Ragging complaint always requires confidential human review"
+        : incidentType === "sexual_harassment"
+        ? "Sexual harassment complaint always requires confidential human review"
+        : "Sensitive harassment report requires administrator review"
+    );
+  }
+  if (incidentType === "discrimination") {
+    reviewReasons.push("Discrimination complaint requires administrator review");
   }
   if (classification.isSpam) {
     reviewReasons.push(
@@ -333,12 +349,10 @@ export async function classifyIncident(input: IncidentDraftInput): Promise<Analy
   const localHeuristic = classifyIncidentHeuristic(input.report);
 
   try {
-    const appCheckHeaders = await getAppCheckHeaders();
     const res = await fetch("/api/v1/ai/classify-incident", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...appCheckHeaders,
       },
       body: JSON.stringify({ reportText: input.report }),
     });

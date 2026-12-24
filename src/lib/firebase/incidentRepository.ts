@@ -14,6 +14,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   startAfter,
   where,
@@ -38,9 +39,20 @@ import {
 } from "@/lib/firebase/types";
 import { toIstDateKey } from "@/lib/utils/cn";
 import {
+  MAX_COMPLAINT_SEQUENCE,
+  formatComplaintId,
+  getIstYear,
+} from "@/lib/utils/complaintId";
+import {
+  computePublicStatusKey,
+  generateTrackingCode,
+} from "@/lib/utils/publicTracking";
+import { buildPublicStatusSyncUpdate } from "@/lib/firebase/adminMaintenance";
+import {
   ALLOWED_ROLES,
   BLUEPRINT_LIMITS,
   clampStr,
+  isAlwaysReviewCategory,
   type AnalyzedIncidentPayload,
   type ReporterRole,
 } from "@/lib/validation/incidentEngine";
@@ -712,6 +724,12 @@ export async function fetchIncidentReporterPrivate(
   }
 }
 
+export interface SubmittedIncidentResult {
+  incidentId: string;
+  trackingCode: string;
+  publicStatusKey: string;
+}
+
 export async function submitIncidentToFirestore(params: {
   uid: string;
   analyzed: AnalyzedIncidentPayload;
@@ -720,23 +738,19 @@ export async function submitIncidentToFirestore(params: {
   reporterRole?: string;
   contact?: string;
   isSampleData?: boolean;
-}): Promise<void> {
+}): Promise<SubmittedIncidentResult> {
   const { uid, analyzed } = params;
 
   if (!analyzed.anonymous) {
     const cleanName = clampStr(params.reporterName, BLUEPRINT_LIMITS.displayNameMax);
     const cleanUniId = clampStr(params.universityId, BLUEPRINT_LIMITS.universityIdMax);
     if (cleanName.length < 2) {
-      throw new Error("Full name is required for identified reports.");
+      throw new Error("Full name is required for identified complaints.");
     }
     if (cleanUniId.length < BLUEPRINT_LIMITS.universityIdMin) {
-      throw new Error("Roll Number / University ID is required for identified reports.");
+      throw new Error("Roll Number / University ID is required for identified complaints.");
     }
   }
-
-  const incidentRef = doc(db, "incidents", analyzed.incidentId);
-  const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-  const auditRef = doc(db, "auditLogs", logId);
 
   const sanitizedMedia = (analyzed.mediaAttachments || []).slice(0, 5).map((img) => {
     const entry: Record<string, unknown> = {
@@ -763,122 +777,161 @@ export async function submitIncidentToFirestore(params: {
     analyzed.humanReviewRequired ||
     analyzed.severity === "high" ||
     analyzed.severity === "critical" ||
-    analyzed.incidentType === "harassment" ||
+    isAlwaysReviewCategory(analyzed.incidentType) ||
     sanitizedMedia.some((m) => m.requiresHumanReview || !m.analyzed);
 
+  const trackingCode = generateTrackingCode();
+  const year = getIstYear();
+  const counterRef = doc(db, "counters", year);
+  const logId = `LOG-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const auditRef = doc(db, "auditLogs", logId);
+
   try {
-    const batch = writeBatch(db);
+    const result = await runTransaction(db, async (tx) => {
+      const counterSnap = await tx.get(counterRef);
+      const rawLast = counterSnap.exists() ? counterSnap.data().last : 0;
+      const currentLast = typeof rawLast === "number" ? rawLast : NaN;
+      if (!Number.isInteger(currentLast) || currentLast < 0 || currentLast >= MAX_COMPLAINT_SEQUENCE) {
+        throw new Error("Unable to allocate the next complaint ID. Please try again.");
+      }
 
-    const incidentDoc: Record<string, unknown> = {
-      incidentId: analyzed.incidentId,
-      ownerId: uid,
-      incidentType: analyzed.incidentType,
-      severity: analyzed.severity,
-      priority: analyzed.priority,
-      location: clampStr(analyzed.location, BLUEPRINT_LIMITS.locationMax),
-      description: clampStr(analyzed.description, BLUEPRINT_LIMITS.descriptionMax),
-      status: "unresolved",
-      anonymous: analyzed.anonymous,
-      humanReviewRequired: mustReview,
-      reviewReasons: analyzed.reviewReasons.slice(0, BLUEPRINT_LIMITS.reviewReasonsMax),
-      reviewExplanation: clampStr(analyzed.reviewExplanation, BLUEPRINT_LIMITS.explanationMax),
-      immediateActions: analyzed.immediateActions.slice(0, BLUEPRINT_LIMITS.immediateActionsMax),
-      resolutionReason: clampStr(
-        analyzed.resolutionReason || "Submitted — awaiting administrator review",
-        BLUEPRINT_LIMITS.resolutionReasonMax
-      ),
-      aiSuggestedSeverity: analyzed.aiSuggestedSeverity,
-      source: analyzed.source,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
+      const nextLast = currentLast + 1;
+      const incidentId = formatComplaintId(year, nextLast);
+      const publicStatusKey = await computePublicStatusKey(incidentId, trackingCode);
+      const incidentRef = doc(db, "incidents", incidentId);
+      const publicStatusRef = doc(db, "publicStatus", publicStatusKey);
 
-    if (analyzed.userSelectedSeverity) {
-      incidentDoc.userSelectedSeverity = analyzed.userSelectedSeverity;
-    }
-    if (analyzed.source === "gemini" && typeof analyzed.confidenceScore === "number") {
-      incidentDoc.confidenceScore = Math.min(100, Math.max(0, Math.round(analyzed.confidenceScore)));
-    }
-    if (sanitizedMedia.length > 0) {
-      incidentDoc.mediaAttachments = sanitizedMedia;
-    }
-    if (params.isSampleData) {
-      incidentDoc.isSampleData = true;
-    }
-
-    batch.set(incidentRef, incidentDoc);
-
-    if (!analyzed.anonymous) {
-      const role: ReporterRole = ALLOWED_ROLES.includes(params.reporterRole as ReporterRole)
-        ? (params.reporterRole as ReporterRole)
-        : "student";
-      const privatePayload: Record<string, unknown> = {
-        incidentId: analyzed.incidentId,
+      const incidentDoc: Record<string, unknown> = {
+        incidentId,
         ownerId: uid,
-        reporterName: clampStr(params.reporterName, BLUEPRINT_LIMITS.displayNameMax),
-        universityId: clampStr(params.universityId, BLUEPRINT_LIMITS.universityIdMax),
-        reporterRole: role,
+        incidentType: analyzed.incidentType,
+        severity: analyzed.severity,
+        priority: analyzed.priority,
+        location: clampStr(analyzed.location, BLUEPRINT_LIMITS.locationMax),
+        description: clampStr(analyzed.description, BLUEPRINT_LIMITS.descriptionMax),
+        status: "unresolved",
+        anonymous: analyzed.anonymous,
+        humanReviewRequired: mustReview,
+        reviewReasons: analyzed.reviewReasons.slice(0, BLUEPRINT_LIMITS.reviewReasonsMax),
+        reviewExplanation: clampStr(analyzed.reviewExplanation, BLUEPRINT_LIMITS.explanationMax),
+        immediateActions: analyzed.immediateActions.slice(0, BLUEPRINT_LIMITS.immediateActionsMax),
+        resolutionReason: clampStr(
+          analyzed.resolutionReason || "Submitted — awaiting administrator review",
+          BLUEPRINT_LIMITS.resolutionReasonMax
+        ),
+        aiSuggestedSeverity: analyzed.aiSuggestedSeverity,
+        source: analyzed.source,
+        publicStatusKey,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (params.contact?.trim()) {
-        privatePayload.contact = clampStr(params.contact, BLUEPRINT_LIMITS.contactMax);
-      }
-      batch.set(
-        doc(db, "incidents", analyzed.incidentId, "private", "reporter"),
-        privatePayload
-      );
-    }
 
-    if (mustReview) {
-      const queuePriority =
-        analyzed.severity === "critical"
-          ? "urgent"
-          : analyzed.severity === "high"
-          ? "high"
-          : analyzed.severity === "medium"
-          ? "medium"
-          : "low";
-      const reasons =
-        analyzed.reviewReasons.length > 0
-          ? analyzed.reviewReasons.slice(0, BLUEPRINT_LIMITS.reviewReasonsMax)
-          : ["Administrative review required"];
-      batch.set(doc(db, "reviewQueue", analyzed.incidentId), {
-        incidentId: analyzed.incidentId,
+      if (analyzed.userSelectedSeverity) {
+        incidentDoc.userSelectedSeverity = analyzed.userSelectedSeverity;
+      }
+      if (analyzed.source === "gemini" && typeof analyzed.confidenceScore === "number") {
+        incidentDoc.confidenceScore = Math.min(100, Math.max(0, Math.round(analyzed.confidenceScore)));
+      }
+      if (sanitizedMedia.length > 0) {
+        incidentDoc.mediaAttachments = sanitizedMedia;
+      }
+      if (params.isSampleData) {
+        incidentDoc.isSampleData = true;
+      }
+
+      tx.set(counterRef, {
+        last: nextLast,
+        lastIncidentId: incidentId,
+      });
+
+      tx.set(incidentRef, incidentDoc);
+
+      tx.set(publicStatusRef, {
+        statusKey: publicStatusKey,
+        incidentId,
         ownerId: uid,
-        status: "pending",
-        priority: queuePriority,
+        status: "unresolved",
         incidentType: analyzed.incidentType,
+        severity: analyzed.severity,
         location: clampStr(analyzed.location, BLUEPRINT_LIMITS.locationMax),
-        descriptionSummary: clampStr(analyzed.description, BLUEPRINT_LIMITS.descriptionSummaryMax),
-        explanation: clampStr(
-          analyzed.reviewExplanation || "Flagged for administrator review.",
-          BLUEPRINT_LIMITS.explanationMax
-        ),
-        reasons,
+        statusNote: mustReview
+          ? "Complaint received and queued for review."
+          : "Complaint received and awaiting review.",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    }
 
-    batch.set(auditRef, {
-      logId,
-      ownerId: uid,
-      incidentId: analyzed.incidentId,
-      action: "Incident Processed",
-      complianceStatus: "Logged",
-      status: "unresolved",
-      details: clampStr(
-        `${analyzed.incidentType.toUpperCase()} complaint saved at ${analyzed.location}`,
-        BLUEPRINT_LIMITS.actionDetailsMax
-      ),
-      automated: true,
-      policiesChecked: ["Separate Private Contact Record", "Human Review Screening"],
-      createdAt: serverTimestamp(),
+      if (!analyzed.anonymous) {
+        const role: ReporterRole = ALLOWED_ROLES.includes(params.reporterRole as ReporterRole)
+          ? (params.reporterRole as ReporterRole)
+          : "student";
+        const privatePayload: Record<string, unknown> = {
+          incidentId,
+          ownerId: uid,
+          reporterName: clampStr(params.reporterName, BLUEPRINT_LIMITS.displayNameMax),
+          universityId: clampStr(params.universityId, BLUEPRINT_LIMITS.universityIdMax),
+          reporterRole: role,
+          updatedAt: serverTimestamp(),
+        };
+        if (params.contact?.trim()) {
+          privatePayload.contact = clampStr(params.contact, BLUEPRINT_LIMITS.contactMax);
+        }
+        tx.set(doc(db, "incidents", incidentId, "private", "reporter"), privatePayload);
+      }
+
+      if (mustReview) {
+        const queuePriority =
+          analyzed.severity === "critical"
+            ? "urgent"
+            : analyzed.severity === "high"
+            ? "high"
+            : analyzed.severity === "medium"
+            ? "medium"
+            : "low";
+        const reasons =
+          analyzed.reviewReasons.length > 0
+            ? analyzed.reviewReasons.slice(0, BLUEPRINT_LIMITS.reviewReasonsMax)
+            : ["Administrative review required"];
+        tx.set(doc(db, "reviewQueue", incidentId), {
+          incidentId,
+          ownerId: uid,
+          status: "pending",
+          priority: queuePriority,
+          incidentType: analyzed.incidentType,
+          location: clampStr(analyzed.location, BLUEPRINT_LIMITS.locationMax),
+          descriptionSummary: clampStr(analyzed.description, BLUEPRINT_LIMITS.descriptionSummaryMax),
+          explanation: clampStr(
+            analyzed.reviewExplanation || "Flagged for administrator review.",
+            BLUEPRINT_LIMITS.explanationMax
+          ),
+          reasons,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(auditRef, {
+        logId,
+        ownerId: uid,
+        incidentId,
+        action: "Incident Processed",
+        complianceStatus: "Logged",
+        status: "unresolved",
+        details: clampStr(
+          `${analyzed.incidentType.toUpperCase()} complaint saved at ${analyzed.location}`,
+          BLUEPRINT_LIMITS.actionDetailsMax
+        ),
+        automated: true,
+        policiesChecked: ["Separate Private Contact Record", "Human Review Screening"],
+        createdAt: serverTimestamp(),
+      });
+
+      return { incidentId, trackingCode, publicStatusKey };
     });
 
-    await batch.commit();
+    return result;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `incidents/${analyzed.incidentId}`);
+    handleFirestoreError(err, OperationType.WRITE, `counters/${year}`);
   }
 }
 
@@ -964,6 +1017,17 @@ export async function escalateIncidentInFirestore(params: {
       });
     }
 
+    if (typeof incData.publicStatusKey === "string" && incData.publicStatusKey.length === 64) {
+      batch.update(
+        doc(adminDb, "publicStatus", incData.publicStatusKey),
+        buildPublicStatusSyncUpdate({
+          status: "in_progress",
+          statusNote: "Escalated for urgent review by campus administration.",
+          includeResolvedAt: "keep",
+        })
+      );
+    }
+
     batch.set(doc(adminDb, "auditLogs", logId), {
       logId,
       ownerId: params.uid,
@@ -1028,6 +1092,21 @@ export async function resolveIncidentInFirestore(params: {
       });
     }
 
+    if (
+      incSnap.exists() &&
+      typeof incSnap.data().publicStatusKey === "string" &&
+      incSnap.data().publicStatusKey.length === 64
+    ) {
+      batch.update(
+        doc(adminDb, "publicStatus", incSnap.data().publicStatusKey),
+        buildPublicStatusSyncUpdate({
+          status: "resolved",
+          statusNote: "Resolved after administrative review.",
+          includeResolvedAt: "set",
+        })
+      );
+    }
+
     batch.set(doc(adminDb, "auditLogs", logId), {
       logId,
       ownerId: params.uid,
@@ -1061,7 +1140,10 @@ export async function reopenIncidentInFirestore(params: {
     BLUEPRINT_LIMITS.resolutionReasonMax
   );
   try {
-    const reviewSnap = await getDoc(doc(adminDb, "reviewQueue", params.incidentId));
+    const [incSnap, reviewSnap] = await Promise.all([
+      getDoc(doc(adminDb, "incidents", params.incidentId)),
+      getDoc(doc(adminDb, "reviewQueue", params.incidentId)),
+    ]);
     const batch = writeBatch(adminDb);
     batch.update(doc(adminDb, "incidents", params.incidentId), {
       status: "unresolved",
@@ -1082,6 +1164,21 @@ export async function reopenIncidentInFirestore(params: {
         notes: reason,
         updatedAt: serverTimestamp(),
       });
+    }
+
+    if (
+      incSnap.exists() &&
+      typeof incSnap.data().publicStatusKey === "string" &&
+      incSnap.data().publicStatusKey.length === 64
+    ) {
+      batch.update(
+        doc(adminDb, "publicStatus", incSnap.data().publicStatusKey),
+        buildPublicStatusSyncUpdate({
+          status: "unresolved",
+          statusNote: "Reopened for further review.",
+          includeResolvedAt: "clear",
+        })
+      );
     }
 
     batch.set(doc(adminDb, "auditLogs", logId), {
@@ -1116,7 +1213,10 @@ export async function markIncidentSpamInFirestore(params: {
     BLUEPRINT_LIMITS.spamReasonMax
   );
   try {
-    const reviewSnap = await getDoc(doc(adminDb, "reviewQueue", params.incidentId));
+    const [incSnap, reviewSnap] = await Promise.all([
+      getDoc(doc(adminDb, "incidents", params.incidentId)),
+      getDoc(doc(adminDb, "reviewQueue", params.incidentId)),
+    ]);
     const batch = writeBatch(adminDb);
     batch.update(doc(adminDb, "incidents", params.incidentId), {
       status: "spam",
@@ -1138,6 +1238,21 @@ export async function markIncidentSpamInFirestore(params: {
         notes: cleanReason,
         updatedAt: serverTimestamp(),
       });
+    }
+
+    if (
+      incSnap.exists() &&
+      typeof incSnap.data().publicStatusKey === "string" &&
+      incSnap.data().publicStatusKey.length === 64
+    ) {
+      batch.update(
+        doc(adminDb, "publicStatus", incSnap.data().publicStatusKey),
+        buildPublicStatusSyncUpdate({
+          status: "spam",
+          statusNote: "Closed as invalid or spam after review.",
+          includeResolvedAt: "keep",
+        })
+      );
     }
 
     batch.set(doc(adminDb, "auditLogs", logId), {

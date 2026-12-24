@@ -6,7 +6,7 @@ import {
   pickHigherSeverity,
   sanitizeId,
 } from "@/lib/validation/incidentEngine";
-import { reportSchema } from "@/features/incidents/reportSchema";
+import { normalizeIndianPhone, reportSchema } from "@/features/incidents/reportSchema";
 
 describe("incidentEngine (safety-critical Phase 1) & reportSchema", () => {
   describe("clampStr & sanitizeId", () => {
@@ -78,6 +78,81 @@ describe("incidentEngine (safety-critical Phase 1) & reportSchema", () => {
       expect(result.humanReviewRequired).toBe(true);
       expect(result.status).toBe("unresolved");
       expect(result.confidenceScore).toBeNull();
+    });
+
+    it("classifies ragging, sexual harassment, discrimination, cyber, fire_electrical, and hostel_mess_water in English and Hinglish", () => {
+      const ragging = analyzeIncidentHeuristic({
+        report: "Seniors ne hostel me freshers ki ragging li aur force kiya.",
+        incidentType: "auto_detect",
+        severity: "auto_detect",
+        location: "",
+        anonymous: true,
+      });
+      expect(ragging.incidentType).toBe("ragging");
+      expect(ragging.humanReviewRequired).toBe(true);
+      expect(["high", "critical"]).toContain(ragging.severity);
+
+      const sexual = analyzeIncidentHeuristic({
+        report: "Someone did chhedchhad and inappropriate touch near the canteen.",
+        incidentType: "auto_detect",
+        severity: "auto_detect",
+        location: "",
+        anonymous: true,
+      });
+      expect(sexual.incidentType).toBe("sexual_harassment");
+      expect(sexual.humanReviewRequired).toBe(true);
+      expect(["high", "critical"]).toContain(sexual.severity);
+
+      const caste = analyzeIncidentHeuristic({
+        report: "Student faced casteist slur and discrimination in class.",
+        incidentType: "auto_detect",
+        severity: "auto_detect",
+        location: "",
+        anonymous: false,
+      });
+      expect(caste.incidentType).toBe("discrimination");
+      expect(caste.humanReviewRequired).toBe(true);
+
+      const cyber = analyzeIncidentHeuristic({
+        report: "Fake Instagram profile impersonating me and UPI fraud messages.",
+        incidentType: "auto_detect",
+        severity: "auto_detect",
+        location: "",
+        anonymous: true,
+      });
+      expect(cyber.incidentType).toBe("cyber");
+
+      const hostel = analyzeIncidentHeuristic({
+        report: "Hostel mess me baasi khana mila aur paani nahi aa raha.",
+        incidentType: "auto_detect",
+        severity: "auto_detect",
+        location: "",
+        anonymous: false,
+      });
+      expect(hostel.incidentType).toBe("hostel_mess_water");
+
+      const electrical = analyzeIncidentHeuristic({
+        report: "Live wire sparking near the academic block corridor.",
+        incidentType: "auto_detect",
+        severity: "auto_detect",
+        location: "",
+        anonymous: false,
+      });
+      expect(electrical.incidentType).toBe("fire_electrical");
+    });
+
+    it("always forces humanReviewRequired for ragging and sexual_harassment even when user picks category directly", () => {
+      for (const cat of ["ragging", "sexual_harassment"] as const) {
+        const res = analyzeIncidentHeuristic({
+          report: "Please review this confidential campus complaint.",
+          incidentType: cat,
+          severity: "low",
+          location: "Academic Block A",
+          anonymous: true,
+        });
+        expect(res.incidentType).toBe(cat);
+        expect(res.humanReviewRequired).toBe(true);
+      }
     });
   });
 
@@ -151,18 +226,29 @@ describe("incidentEngine (safety-critical Phase 1) & reportSchema", () => {
     });
   });
 
-  describe("reportSchema identified vs anonymous validation", () => {
-    it("requires reporterName and universityId for identified reports", () => {
+  describe("reportSchema identified vs anonymous & 10-digit Indian phone validation", () => {
+    it("normalizes and validates 10-digit Indian mobile numbers", () => {
+      expect(normalizeIndianPhone("")).toBe("");
+      expect(normalizeIndianPhone("9876543210")).toBe("9876543210");
+      expect(normalizeIndianPhone("+91 98765-43210")).toBe("9876543210");
+      expect(normalizeIndianPhone("09876543210")).toBe("9876543210");
+      expect(normalizeIndianPhone("1234567890")).toBeNull();
+      expect(normalizeIndianPhone("98765")).toBeNull();
+      expect(normalizeIndianPhone("abc@example.com")).toBeNull();
+    });
+
+    it("requires reporterName and universityId for identified reports and rejects invalid phone numbers", () => {
       const missingIdentity = reportSchema.safeParse({
         report: "Water leak near the east stairwell on floor two.",
-        incidentType: "maintenance",
-        severity: "medium",
-        location: "Main Campus Library",
+        incidentType: "hostel_mess_water",
+        immediateDanger: false,
+        location: "Central Library",
         anonymous: false,
         reporterName: "",
         universityId: "",
         reporterRole: "student",
         contact: "",
+        dpdpConsent: true,
       });
       expect(missingIdentity.success).toBe(false);
       if (!missingIdentity.success) {
@@ -171,31 +257,61 @@ describe("incidentEngine (safety-critical Phase 1) & reportSchema", () => {
         expect(fields).toContain("universityId");
       }
 
-      const validIdentified = reportSchema.safeParse({
+      const invalidPhone = reportSchema.safeParse({
         report: "Water leak near the east stairwell on floor two.",
-        incidentType: "maintenance",
-        severity: "medium",
-        location: "Main Campus Library",
+        incidentType: "hostel_mess_water",
+        immediateDanger: false,
+        location: "Central Library",
         anonymous: false,
         reporterName: "Asha Rao",
         universityId: "2024CS0142",
         reporterRole: "student",
-        contact: "",
+        contact: "12345",
+        dpdpConsent: true,
+      });
+      expect(invalidPhone.success).toBe(false);
+
+      const validIdentified = reportSchema.safeParse({
+        report: "Water leak near the east stairwell on floor two.",
+        incidentType: "hostel_mess_water",
+        immediateDanger: false,
+        location: "Central Library",
+        anonymous: false,
+        reporterName: "Asha Rao",
+        universityId: "2024CS0142",
+        reporterRole: "student",
+        contact: "+91 98765 43210",
+        dpdpConsent: true,
       });
       expect(validIdentified.success).toBe(true);
     });
 
-    it("allows empty identity fields in anonymous mode", () => {
-      const validAnon = reportSchema.safeParse({
+    it("allows empty identity fields in anonymous mode and requires DPDP consent", () => {
+      const missingConsent = reportSchema.safeParse({
         report: "Broken lock on the north bike rack entrance.",
-        incidentType: "safety",
-        severity: "medium",
-        location: "North Parking Deck",
+        incidentType: "damage",
+        immediateDanger: true,
+        location: "Parking Area",
         anonymous: true,
         reporterName: "",
         universityId: "",
         reporterRole: "student",
         contact: "",
+        dpdpConsent: false,
+      });
+      expect(missingConsent.success).toBe(false);
+
+      const validAnon = reportSchema.safeParse({
+        report: "Broken lock on the north bike rack entrance.",
+        incidentType: "damage",
+        immediateDanger: true,
+        location: "Parking Area",
+        anonymous: true,
+        reporterName: "",
+        universityId: "",
+        reporterRole: "student",
+        contact: "",
+        dpdpConsent: true,
       });
       expect(validAnon.success).toBe(true);
     });

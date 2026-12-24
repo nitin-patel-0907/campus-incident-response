@@ -7,7 +7,6 @@ import {
   type Auth,
 } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore, type Firestore } from "firebase/firestore";
-import { initClientAppCheck } from "@/lib/firebase/appCheck";
 
 export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
@@ -52,7 +51,6 @@ function createFirestoreInstance(targetApp: FirebaseApp): Firestore {
 
 if (isFirebaseConfigured) {
   app = initializeApp(firebaseConfig);
-  initClientAppCheck(app);
   firestoreInstance = createFirestoreInstance(app);
   authInstance = getAuth(app);
 }
@@ -105,10 +103,8 @@ export function getFirestoreForRole(isAdmin: boolean): Firestore {
 export const db = firestoreInstance as Firestore;
 export const auth = authInstance as Auth;
 
-// Single authorized campus safety administrator read from env (must match firestore.rules isAdmin())
-export const AUTHORIZED_ADMIN_EMAIL = (
-  (import.meta.env.VITE_ADMIN_EMAIL || "").split(",")[0]?.trim() || ""
-).toLowerCase();
+// Single authorized campus safety administrator UID read from env (must match firestore.rules isAdmin())
+export const AUTHORIZED_ADMIN_UID = (import.meta.env.VITE_ADMIN_UID || "").trim();
 
 export enum OperationType {
   CREATE = "create",

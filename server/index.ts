@@ -5,16 +5,10 @@ import path from 'path';
 import { loadServerConfig } from './config/env';
 import { apiErrorHandler } from './middleware/errorHandler';
 import { createHealthRouter } from './routes/healthRoutes';
-import { createTrackingRouter } from './routes/trackingRoutes';
 import { createAiRouter } from './routes/aiRoutes';
-import { createAdminRouter, type AdminRouterOptions } from './routes/adminRoutes';
-
-export { verifyTrackingCodeHash } from './services/trackingService';
 
 export interface CreateAppOptions {
   enableStaticOrVite?: boolean;
-  appCheckEnforced?: boolean;
-  adminRouterOptions?: AdminRouterOptions;
 }
 
 export async function createApp(options: CreateAppOptions = {}) {
@@ -58,9 +52,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use(createHealthRouter());
-  app.use(createTrackingRouter({ appCheckEnforced: options.appCheckEnforced }));
-  app.use(createAiRouter({ appCheckEnforced: options.appCheckEnforced }));
-  app.use(createAdminRouter(options.adminRouterOptions));
+  app.use(createAiRouter());
 
   app.use('/api', apiErrorHandler);
 

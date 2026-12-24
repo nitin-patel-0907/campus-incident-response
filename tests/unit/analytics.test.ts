@@ -54,7 +54,7 @@ describe("honest analytics and helper utilities", () => {
 
   it("formats dates in DD MMM YYYY and Asia/Kolkata (IST)", () => {
     expect(formatShortDate("2026-12-22T20:00:00.000Z")).toBe("23 Dec 2026");
-    expect(formatDateTime("2026-12-22T20:00:00.000Z")).toBe("23 Dec 2026, 01:30 IST");
+    expect(formatDateTime("2026-12-22T20:00:00.000Z")).toBe("23 Dec 2026, 1:30 AM IST");
     expect(toIstDateKey("2026-12-22T20:00:00.000Z")).toBe("2026-12-23");
   });
 

@@ -7,31 +7,19 @@ import { createApp } from "../../server/index";
 describe("Express API security & contract tests", () => {
   let server: Server;
   let baseUrl: string;
-  let appCheckServer: Server;
-  let appCheckBaseUrl: string;
 
   beforeAll(async () => {
-    const app = await createApp({ enableStaticOrVite: false, appCheckEnforced: false });
+    const app = await createApp({ enableStaticOrVite: false });
     await new Promise<void>((resolve) => {
       server = app.listen(0, "127.0.0.1", () => resolve());
     });
     const addr = server.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${addr.port}`;
-
-    const enforcedApp = await createApp({ enableStaticOrVite: false, appCheckEnforced: true });
-    await new Promise<void>((resolve) => {
-      appCheckServer = enforcedApp.listen(0, "127.0.0.1", () => resolve());
-    });
-    const enforcedAddr = appCheckServer.address() as AddressInfo;
-    appCheckBaseUrl = `http://127.0.0.1:${enforcedAddr.port}`;
   });
 
   afterAll(async () => {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))
-    );
-    await new Promise<void>((resolve, reject) =>
-      appCheckServer.close((err) => (err ? reject(err) : resolve()))
     );
   });
 
@@ -42,25 +30,6 @@ describe("Express API security & contract tests", () => {
     expect(Object.keys(body).sort()).toEqual(["status", "timestamp"]);
     expect(body.status).toBe("ok");
     expect(typeof body.timestamp).toBe("string");
-  });
-
-  it("POST /api/v1/tracking/lookup validates input (400) and returns honest 503 when unconfigured", async () => {
-    const badRes = await fetch(`${baseUrl}/api/v1/tracking/lookup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ incidentId: "bad id", trackingCode: "short" }),
-    });
-    expect(badRes.status).toBe(400);
-
-    const validRes = await fetch(`${baseUrl}/api/v1/tracking/lookup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        incidentId: "INC-123456-ABCD",
-        trackingCode: "TRK-ABCD-EFGH-JKLM-NPQR",
-      }),
-    });
-    expect(validRes.status).toBe(503);
   });
 
   it("POST /api/v1/ai/classify-incident rejects short text and falls back safely for emergencies", async () => {
@@ -95,15 +64,6 @@ describe("Express API security & contract tests", () => {
       body: formData,
     });
     expect(res.status).toBe(400);
-  });
-
-  it("enforces X-Firebase-AppCheck header when appCheckEnforced=true", async () => {
-    const res = await fetch(`${appCheckBaseUrl}/api/v1/ai/classify-incident`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reportText: "Flickering hallway light near Main Library." }),
-    });
-    expect(res.status).toBe(401);
   });
 
   it("does not echo disallowed CORS origins and hides x-powered-by", async () => {

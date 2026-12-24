@@ -1,6 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Eye, EyeOff, Loader2, Mail, Shield, ShieldCheck } from "lucide-react";
-import { AUTHORIZED_ADMIN_EMAIL } from "@/lib/firebase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,26 +34,21 @@ export function AdminLoginDialog({
   onSignIn,
   onSendVerification,
 }: AdminLoginDialogProps) {
-  const [adminEmail, setAdminEmail] = useState(AUTHORIZED_ADMIN_EMAIL);
+  const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [verificationSent, setVerificationSent] = useState(false);
 
-  // Reset password and prefill configured admin email whenever dialog opens/closes
+  // Always start email and password fields empty when opening or closing the dialog
   useEffect(() => {
-    if (open) {
-      setAdminEmail(AUTHORIZED_ADMIN_EMAIL);
-      setAdminPassword("");
-      setShowAdminPassword(false);
-      setVerificationSent(false);
-    } else {
-      setAdminPassword("");
-      setShowAdminPassword(false);
-      setVerificationSent(false);
-    }
+    setAdminEmail("");
+    setAdminPassword("");
+    setShowAdminPassword(false);
+    setVerificationSent(false);
   }, [open]);
 
   const handleClose = () => {
+    setAdminEmail("");
     setAdminPassword("");
     setShowAdminPassword(false);
     setVerificationSent(false);
@@ -158,7 +152,7 @@ export function AdminLoginDialog({
                 if (verificationSent) setVerificationSent(false);
                 if (authError) onClearError();
               }}
-              placeholder="admin@campus.edu"
+              placeholder="Email"
             />
           </div>
 

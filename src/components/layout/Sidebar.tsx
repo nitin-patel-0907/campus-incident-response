@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils/cn";
+import { useLanguage } from "@/lib/i18n/LanguageProvider";
 
 interface SidebarProps {
   collapsed: boolean;
@@ -51,8 +52,11 @@ export function Sidebar({
   onSignOut,
   onRequestEndGuest,
 }: SidebarProps) {
+  const { t } = useLanguage();
+
   const renderDesktopNavItem = (item: NavItem) => {
     const Icon = item.icon;
+    const itemLabel = t.nav[item.labelKey] || item.label;
     const link = (
       <NavLink
         key={item.to}
@@ -69,7 +73,7 @@ export function Sidebar({
         }
       >
         <Icon className="h-4 w-4 shrink-0" />
-        {!collapsed && <span className="truncate">{item.label}</span>}
+        {!collapsed && <span className="truncate">{itemLabel}</span>}
       </NavLink>
     );
 
@@ -77,7 +81,7 @@ export function Sidebar({
       return (
         <Tooltip key={item.to}>
           <TooltipTrigger asChild>{link}</TooltipTrigger>
-          <TooltipContent side="right">{item.label}</TooltipContent>
+          <TooltipContent side="right">{itemLabel}</TooltipContent>
         </Tooltip>
       );
     }
@@ -89,11 +93,7 @@ export function Sidebar({
     <button
       type="button"
       onClick={onAdminClick}
-      aria-label={
-        isAdmin
-          ? "Administrator Panel"
-          : "Administrator Panel (Administrator sign-in required)"
-      }
+      aria-label={isAdmin ? t.nav.admin : `${t.nav.admin} (Sign-in required)`}
       className={cn(
         "w-full flex items-center gap-3 rounded-lg text-sm font-medium transition-colors duration-150 whitespace-nowrap",
         collapsed ? "justify-center h-10 w-10 mx-auto px-0" : "px-3 py-2.5",
@@ -105,7 +105,7 @@ export function Sidebar({
       <Shield className="h-4 w-4 shrink-0" />
       {!collapsed && (
         <>
-          <span className="truncate flex-1 text-left">Administrator Panel</span>
+          <span className="truncate flex-1 text-left">{t.nav.admin}</span>
           {!isAdmin && (
             <Lock
               className={cn(
@@ -147,7 +147,7 @@ export function Sidebar({
             {!collapsed && (
               <div className="min-w-0">
                 <div className="font-bold text-sm text-sidebar-accent-foreground truncate tracking-tight">
-                  Campus Safety AI
+                  {t.appName}
                 </div>
                 <div className="text-[11px] text-sidebar-muted truncate" title={INSTITUTION_NAME}>
                   {INSTITUTION_NAME}
@@ -160,7 +160,7 @@ export function Sidebar({
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Main navigation">
           {!collapsed && (
             <div className="px-3 pb-2 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
-              Operations
+              {t.nav.sectionMain}
             </div>
           )}
           {OPERATIONS_NAV.map(renderDesktopNavItem)}
@@ -168,7 +168,7 @@ export function Sidebar({
           <div className="pt-4 mt-4 border-t border-sidebar-border space-y-1">
             {!collapsed && (
               <div className="px-3 pb-2 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
-                Administration
+                {t.nav.sectionAdmin}
               </div>
             )}
 
@@ -176,7 +176,7 @@ export function Sidebar({
               <Tooltip>
                 <TooltipTrigger asChild>{adminPanelButton}</TooltipTrigger>
                 <TooltipContent side="right">
-                  {isAdmin ? "Administrator Panel" : "Administrator Panel (Locked)"}
+                  {isAdmin ? t.nav.admin : `${t.nav.admin} (Locked)`}
                 </TooltipContent>
               </Tooltip>
             ) : (
@@ -202,7 +202,7 @@ export function Sidebar({
             ) : (
               <>
                 <PanelLeftClose className="h-4 w-4 shrink-0" />
-                <span>Collapse Sidebar</span>
+                <span>{t.nav.collapse}</span>
               </>
             )}
           </button>
@@ -230,7 +230,7 @@ export function Sidebar({
                 )}
               >
                 <LogOut className="h-3.5 w-3.5 shrink-0" />
-                {!collapsed && <span>Sign Out</span>}
+                {!collapsed && <span>{t.nav.signOut}</span>}
               </button>
             </>
           ) : (
@@ -249,7 +249,7 @@ export function Sidebar({
                   >
                     <UserX className="h-3.5 w-3.5 shrink-0" />
                     {!collapsed && (
-                      <span>{endingGuest ? "Clearing..." : "End Guest Session"}</span>
+                      <span>{endingGuest ? t.nav.clearing : t.nav.endGuest}</span>
                     )}
                   </button>
                 </TooltipTrigger>
@@ -275,7 +275,7 @@ export function Sidebar({
                   <ShieldCheck className="h-4 w-4" />
                 </div>
                 <span className="font-bold text-sm text-sidebar-accent-foreground tracking-tight">
-                  Campus Safety AI
+                  {t.appName}
                 </span>
               </div>
               <Button
@@ -291,7 +291,7 @@ export function Sidebar({
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Mobile navigation">
               <div className="px-3 pb-1.5 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
-                Operations
+                {t.nav.sectionMain}
               </div>
               {OPERATIONS_NAV.map((item) => {
                 const Icon = item.icon;
@@ -311,14 +311,14 @@ export function Sidebar({
                     }
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <span>{t.nav[item.labelKey] || item.label}</span>
                   </NavLink>
                 );
               })}
 
               <Separator className="my-4 bg-sidebar-border" />
               <div className="px-3 pb-1.5 text-[11px] font-medium tracking-wider uppercase text-sidebar-muted">
-                Administration
+                {t.nav.sectionAdmin}
               </div>
 
               <button
@@ -332,7 +332,7 @@ export function Sidebar({
                 )}
               >
                 <Shield className="h-4 w-4 shrink-0" />
-                <span className="flex-1 text-left">Administrator Panel</span>
+                <span className="flex-1 text-left">{t.nav.admin}</span>
                 {!isAdmin && (
                   <Lock className="h-3.5 w-3.5 shrink-0 text-sidebar-muted" aria-hidden="true" />
                 )}
@@ -357,7 +357,7 @@ export function Sidebar({
                       }
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span>{item.label}</span>
+                      <span>{t.nav[item.labelKey] || item.label}</span>
                     </NavLink>
                   );
                 })}

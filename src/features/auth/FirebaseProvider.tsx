@@ -14,7 +14,7 @@ import {
 import { doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { AlertTriangle } from "lucide-react";
 import {
-  AUTHORIZED_ADMIN_EMAIL,
+  AUTHORIZED_ADMIN_UID,
   auth,
   firebaseConfig,
   getAdminAuthReady,
@@ -76,7 +76,7 @@ async function ensureAdminProfile(adminUser: User): Promise<void> {
   });
   batch.set(doc(adminDb, "users", adminUser.uid, "private", "info"), {
     uid: adminUser.uid,
-    email: clampStr(adminUser.email || "unknown@campus.edu", BLUEPRINT_LIMITS.emailMax),
+    email: clampStr(adminUser.email || "", BLUEPRINT_LIMITS.emailMax),
     updatedAt: serverTimestamp(),
   });
   await batch.commit();
@@ -84,7 +84,7 @@ async function ensureAdminProfile(adminUser: User): Promise<void> {
 
 // Strict admin verification matching firestore.rules isAdmin():
 // 1. Non-anonymous & verified email
-// 2. Exact match against the single authorized admin email
+// 2. Exact match against the single authorized admin UID
 // 3. Signed in with the Email/Password provider ('password')
 // eslint-disable-next-line react-refresh/only-export-components
 export async function resolveIsAdminForUser(
@@ -94,8 +94,7 @@ export async function resolveIsAdminForUser(
   if (targetUser.isAnonymous || !targetUser.emailVerified) {
     return false;
   }
-  const email = (targetUser.email || "").trim().toLowerCase();
-  if (!AUTHORIZED_ADMIN_EMAIL || email !== AUTHORIZED_ADMIN_EMAIL) {
+  if (!AUTHORIZED_ADMIN_UID || targetUser.uid !== AUTHORIZED_ADMIN_UID) {
     return false;
   }
   try {
@@ -265,6 +264,12 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     anonAttemptedRef.current = true;
     anonInFlightRef.current = true;
     try {
+      if (auth.currentUser) {
+        setGuestUser(auth.currentUser);
+        setSessionError(null);
+        setSessionShortError(null);
+        return;
+      }
       const cred = await signInAnonymously(auth);
       setGuestUser(cred.user);
       setSessionError(null);
@@ -310,7 +315,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             <code className="font-mono text-foreground">VITE_FIREBASE_STORAGE_BUCKET</code>,{" "}
             <code className="font-mono text-foreground">VITE_FIREBASE_MESSAGING_SENDER_ID</code>,{" "}
             <code className="font-mono text-foreground">VITE_FIREBASE_FIRESTORE_DATABASE_ID</code>,
-            and <code className="font-mono text-foreground">VITE_ADMIN_EMAIL</code> as needed.
+            and <code className="font-mono text-foreground">VITE_ADMIN_UID</code> as needed.
           </p>
         </div>
       </div>
@@ -337,8 +342,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       verifierAuth = getSecondaryVerifierAuth();
       const verifierCred = await signInWithEmailAndPassword(verifierAuth, email, password);
 
-      const candidateEmail = (verifierCred.user.email || "").trim().toLowerCase();
-      if (!AUTHORIZED_ADMIN_EMAIL || candidateEmail !== AUTHORIZED_ADMIN_EMAIL) {
+      if (!AUTHORIZED_ADMIN_UID || verifierCred.user.uid !== AUTHORIZED_ADMIN_UID) {
         await signOut(verifierAuth).catch(() => undefined);
         throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
       }
@@ -398,8 +402,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     try {
       verifierAuth = getSecondaryVerifierAuth();
       const verifierCred = await signInWithEmailAndPassword(verifierAuth, email, password);
-      const candidateEmail = (verifierCred.user.email || "").trim().toLowerCase();
-      if (!AUTHORIZED_ADMIN_EMAIL || candidateEmail !== AUTHORIZED_ADMIN_EMAIL) {
+      if (!AUTHORIZED_ADMIN_UID || verifierCred.user.uid !== AUTHORIZED_ADMIN_UID) {
         await signOut(verifierAuth).catch(() => undefined);
         throw new Error(ADMIN_ACCESS_DENIED_MESSAGE);
       }

@@ -18,12 +18,13 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).not.toMatch(/allow\s+(read|write|get|list|create|update|delete)\s*:\s*if\s+true\s*;/);
   });
 
-  it("enforces single verified admin email plus password sign-in provider", () => {
+  it("enforces single verified admin UID plus password sign-in provider with no personal emails", () => {
     expect(rules).toContain("request.auth.token.email_verified == true");
-    expect(rules).toContain("request.auth.token.email == 'nkp.main8946@gmail.com'");
+    expect(rules).toContain("request.auth.uid == 'p4Qhix5KslPVo2Z49hLJHyiAJF12'");
     expect(rules).toContain("request.auth.token.firebase.sign_in_provider == 'password'");
+    expect(rules).not.toContain("request.auth.token.email ==");
     expect(rules).not.toContain("request.auth.token.admin");
-    expect(rules).not.toContain("nitinpatel7337@gmail.com");
+    expect(rules).not.toMatch(/@gmail\.com/i);
     expect(rules).not.toContain("exists(/databases/$(database)/documents/admins/");
     expect(rules).toMatch(/match \/admins\/\{userId\}[\s\S]*allow read, write:\s*if false;/);
   });
@@ -39,9 +40,9 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).toContain("!('isSampleData' in incoming()) || isAdmin()");
   });
 
-  it("requires high, critical, and harassment incidents to create a matching reviewQueue item in the same batch", () => {
+  it("requires high, critical, ragging, sexual_harassment, and harassment incidents to create a matching reviewQueue item in the same batch", () => {
     expect(rules).toContain(
-      "(!(incoming().severity in ['high', 'critical']) && incoming().incidentType != 'harassment')"
+      "(!(incoming().severity in ['high', 'critical']) && !(incoming().incidentType in ['ragging', 'sexual_harassment', 'harassment']))"
     );
     expect(rules).toContain(
       "existsAfter(/databases/$(database)/documents/reviewQueue/$(incidentId))"
@@ -84,13 +85,41 @@ describe("Firestore Security Rules Static Verification", () => {
     expect(rules).toContain("request.auth.token.firebase.sign_in_provider == 'anonymous'");
     expect(rules).toContain("(!('source' in data) || data.source in ['gemini', 'heuristic_fallback'])");
 
-    expect(rules.match(/\(isVerifiedUser\(\) \|\| isAnonymousUser\(\)\)/g)?.length).toBe(4);
+    expect(rules.match(/\(isVerifiedUser\(\) \|\| isAnonymousUser\(\)\)/g)?.length).toBe(7);
 
     expect(rules).toMatch(/match \/incidents\/\{incidentId\}[\s\S]*allow update: if isVerifiedUser\(\)/);
     expect(rules).toMatch(
       /match \/incidents\/\{incidentId\}[\s\S]*allow delete: if isVerifiedUser\(\) && isValidId\(incidentId\) && isAdmin\(\)/
     );
     expect(rules).toMatch(/match \/reviewQueue\/\{incidentId\}[\s\S]*allow update: if isVerifiedUser\(\)/);
+  });
+
+  it("enforces sequential CIR-YYYY-000001 complaint IDs through counters/{year} transactions", () => {
+    expect(rules).toContain("function isValidCounterYear(year)");
+    expect(rules).toContain("function isValidComplaintId(id)");
+    expect(rules).toContain("function expectedComplaintId(year, seq)");
+    expect(rules).toContain("match /counters/{year}");
+    expect(rules).toMatch(/match \/counters\/\{year\}[\s\S]*allow list, delete:\s*if false;/);
+    expect(rules).toContain("incoming().last == 1");
+    expect(rules).toContain("incoming().last == existing().last + 1");
+    expect(rules).toContain("incoming().last <= 999999");
+    expect(rules).toContain("incoming().lastIncidentId == expectedComplaintId(year, incoming().last)");
+    expect(rules).toContain(
+      "getAfter(/databases/$(database)/documents/counters/$(incidentId[4:8])).data.lastIncidentId == incidentId"
+    );
+    expect(rules).toContain(
+      "!exists(/databases/$(database)/documents/incidents/$(incoming().lastIncidentId))"
+    );
+  });
+
+  it("enforces privacy-safe publicStatus tracking read-by-hash with list disabled", () => {
+    expect(rules).toContain("function isValidStatusKey(key)");
+    expect(rules).toContain("function isValidPublicStatus(data)");
+    expect(rules).toContain("match /publicStatus/{statusKey}");
+    expect(rules).toMatch(/match \/publicStatus\/\{statusKey\}[\s\S]*allow list:\s*if false;/);
+    expect(rules).toMatch(/match \/publicStatus\/\{statusKey\}[\s\S]*allow get:\s*if isValidStatusKey\(statusKey\);/);
+    expect(rules).toMatch(/match \/publicStatus\/\{statusKey\}[\s\S]*allow update:\s*if isAdmin\(\)/);
+    expect(rules).toMatch(/match \/publicStatus\/\{statusKey\}[\s\S]*allow delete:\s*if isAdmin\(\)/);
   });
 
   it("covers all blueprint collections with match blocks", () => {
@@ -125,8 +154,9 @@ describe("Firestore Security Rules Static Verification", () => {
       path.resolve(process.cwd(), "src/lib/firebase/client.ts"),
       "utf-8"
     );
-    expect(clientTs).not.toContain("nkp.main8946@gmail.com");
-    expect(clientTs).not.toContain("nitinpatel7337@gmail.com");
+    expect(clientTs).not.toMatch(/@gmail\.com/i);
+    expect(clientTs).not.toContain("AUTHORIZED_ADMIN_EMAIL");
+    expect(clientTs).toContain("AUTHORIZED_ADMIN_UID");
     expect(clientTs).not.toContain("providerInfo");
     expect(clientTs).not.toContain("tenantId");
     expect(clientTs).toContain("browserSessionPersistence");

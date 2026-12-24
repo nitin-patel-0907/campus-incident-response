@@ -26,12 +26,12 @@ service cloud.firestore {
     }
 
     // Single authorized campus safety administrator:
-    // requires verified Email/Password account matching the exact authorized email.
-    // To change the administrator email, edit the string literal below and redeploy rules.
+    // requires verified Email/Password account matching the exact authorized UID.
+    // To change the administrator UID, edit the string literal below and redeploy rules.
     function isAdmin() {
       return isVerifiedUser() &&
         request.auth.token.firebase.sign_in_provider == 'password' &&
-        request.auth.token.email == 'nkp.main8946@gmail.com';
+        request.auth.uid == 'p4Qhix5KslPVo2Z49hLJHyiAJF12';
     }
 
     function incoming() {
@@ -47,6 +47,23 @@ service cloud.firestore {
         id.size() >= 1 &&
         id.size() <= 128 &&
         id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCounterYear(year) {
+      return year is string && year.matches('^[0-9]{4}$');
+    }
+
+    function isValidComplaintId(id) {
+      return id is string && id.matches('^CIR-[0-9]{4}-[0-9]{6}$');
+    }
+
+    function expectedComplaintId(year, seq) {
+      return 'CIR-' + year + '-' +
+        ('000000' + string(seq))[string(seq).size() : string(seq).size() + 6];
+    }
+
+    function isValidStatusKey(key) {
+      return key is string && key.matches('^[a-f0-9]{64}$');
     }
 
     function isValidShortString(val, minLen, maxLen) {
@@ -141,12 +158,18 @@ service cloud.firestore {
           'humanReviewRequired', 'reviewReasons', 'reviewExplanation',
           'immediateActions', 'resolutionReason', 'resolutionFeedback',
           'resolvedBy', 'resolvedAt', 'spamReason', 'isGibberish', 'source',
-          'mediaAttachments', 'isSampleData',
+          'mediaAttachments', 'isSampleData', 'publicStatusKey',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.incidentId) &&
         isValidId(data.ownerId) &&
-        data.incidentType in ['theft', 'harassment', 'medical', 'vandalism', 'safety', 'maintenance', 'other'] &&
+        (!('publicStatusKey' in data) || isValidStatusKey(data.publicStatusKey)) &&
+        data.incidentType in [
+          'ragging', 'sexual_harassment', 'discrimination', 'harassment',
+          'medical', 'fire_electrical', 'theft', 'damage',
+          'hostel_mess_water', 'cyber', 'other',
+          'vandalism', 'safety', 'maintenance'
+        ] &&
         data.severity in ['low', 'medium', 'high', 'critical'] &&
         data.priority in ['low', 'medium', 'high', 'critical', 'urgent'] &&
         isValidShortString(data.location, 2, 160) &&
@@ -238,6 +261,29 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidPublicStatus(data) {
+      return data.keys().hasAll([
+          'statusKey', 'incidentId', 'ownerId', 'status',
+          'incidentType', 'severity', 'location', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'statusKey', 'incidentId', 'ownerId', 'status',
+          'incidentType', 'severity', 'location',
+          'statusNote', 'createdAt', 'updatedAt', 'resolvedAt'
+        ]) &&
+        isValidStatusKey(data.statusKey) &&
+        isValidId(data.incidentId) &&
+        isValidId(data.ownerId) &&
+        data.status in ['unresolved', 'in_progress', 'resolved', 'spam'] &&
+        isValidShortString(data.incidentType, 1, 40) &&
+        data.severity in ['low', 'medium', 'high', 'critical'] &&
+        isValidShortString(data.location, 1, 160) &&
+        (!('statusNote' in data) || isValidShortString(data.statusNote, 0, 240)) &&
+        (!('resolvedAt' in data) || data.resolvedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Legacy admin collection locked closed (admin access is enforced via verified Email/Password account)
@@ -249,6 +295,33 @@ service cloud.firestore {
     match /test/connection {
       allow get: if isSignedIn();
       allow list, create, update, delete: if false;
+    }
+
+    // Sequential complaint ID counters (strictly +1 per transaction, never deleted)
+    match /counters/{year} {
+      allow get: if isValidCounterYear(year) && isSignedIn();
+      allow list, delete: if false;
+      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
+        isValidCounterYear(year) &&
+        incoming().keys().hasAll(['last', 'lastIncidentId']) &&
+        incoming().keys().hasOnly(['last', 'lastIncidentId']) &&
+        incoming().last is int &&
+        incoming().last == 1 &&
+        isValidComplaintId(incoming().lastIncidentId) &&
+        incoming().lastIncidentId == expectedComplaintId(year, 1) &&
+        !exists(/databases/$(database)/documents/incidents/$(incoming().lastIncidentId)) &&
+        getAfter(/databases/$(database)/documents/incidents/$(incoming().lastIncidentId)).data.ownerId == request.auth.uid;
+      allow update: if (isVerifiedUser() || isAnonymousUser()) &&
+        isValidCounterYear(year) &&
+        incoming().keys().hasAll(['last', 'lastIncidentId']) &&
+        incoming().keys().hasOnly(['last', 'lastIncidentId']) &&
+        incoming().last is int &&
+        incoming().last == existing().last + 1 &&
+        incoming().last <= 999999 &&
+        isValidComplaintId(incoming().lastIncidentId) &&
+        incoming().lastIncidentId == expectedComplaintId(year, incoming().last) &&
+        !exists(/databases/$(database)/documents/incidents/$(incoming().lastIncidentId)) &&
+        getAfter(/databases/$(database)/documents/incidents/$(incoming().lastIncidentId)).data.ownerId == request.auth.uid;
     }
 
     // Non-PII user profiles
@@ -306,7 +379,8 @@ service cloud.firestore {
         isSignedIn() && resource.data.ownerId == request.auth.uid
       );
       allow create: if (isVerifiedUser() || isAnonymousUser()) &&
-        isValidId(incidentId) &&
+        isValidComplaintId(incidentId) &&
+        getAfter(/databases/$(database)/documents/counters/$(incidentId[4:8])).data.lastIncidentId == incidentId &&
         isValidIncident(incoming()) &&
         incoming().incidentId == incidentId &&
         incoming().ownerId == request.auth.uid &&
@@ -318,7 +392,7 @@ service cloud.firestore {
         !('isGibberish' in incoming()) &&
         (!('isSampleData' in incoming()) || isAdmin()) &&
         (
-          (!(incoming().severity in ['high', 'critical']) && incoming().incidentType != 'harassment') ||
+          (!(incoming().severity in ['high', 'critical']) && !(incoming().incidentType in ['ragging', 'sexual_harassment', 'harassment'])) ||
           existsAfter(/databases/$(database)/documents/reviewQueue/$(incidentId))
         ) &&
         incoming().createdAt == request.time &&
@@ -395,10 +469,36 @@ service cloud.firestore {
       }
     }
 
-    // Cross-device tracking is disabled without a trusted Admin SDK backend.
-    // Lock collection closed so no client can write or read unusable tracking hashes.
+    // Cross-device tracking via legacy tracking endpoint is locked closed.
     match /incidentTracking/{incidentId} {
       allow read, write: if false;
+    }
+
+    // Public read-by-hash status document (zero PII, zero description, zero listing)
+    match /publicStatus/{statusKey} {
+      allow get: if isValidStatusKey(statusKey);
+      allow list: if false;
+      allow create: if (isVerifiedUser() || isAnonymousUser()) &&
+        isValidStatusKey(statusKey) &&
+        isValidPublicStatus(incoming()) &&
+        incoming().statusKey == statusKey &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'unresolved' &&
+        !('resolvedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.ownerId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/incidents/$(incoming().incidentId)).data.publicStatusKey == statusKey;
+      allow update: if isAdmin() &&
+        isValidStatusKey(statusKey) &&
+        isValidPublicStatus(incoming()) &&
+        incoming().statusKey == existing().statusKey &&
+        incoming().incidentId == existing().incidentId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusNote', 'resolvedAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidStatusKey(statusKey);
     }
 
     // Human Review Queue (linked to incident owned by the same user on create)

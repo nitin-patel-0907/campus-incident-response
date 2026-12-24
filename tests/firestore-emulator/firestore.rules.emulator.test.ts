@@ -13,17 +13,18 @@ import {
   getDoc,
   getDocs,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
 } from "firebase/firestore";
-import { afterAll, beforeAll, beforeEach, describe, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const RULES = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf-8");
 const PROJECT_ID = "campus-safety-rules-test";
-const ADMIN_EMAIL = "nkp.main8946@gmail.com";
+const ADMIN_UID = "p4Qhix5KslPVo2Z49hLJHyiAJF12";
 
 function baseIncident(incidentId: string, ownerId: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -104,14 +105,16 @@ describe("Firestore Security Rules Emulator Suite", () => {
     await assertFails(setDoc(doc(db, "incidents", "INC-1"), baseIncident("INC-1", "anon-1")));
   });
 
-  it("2. allows anonymous user to create an unresolved incident and linked audit log", async () => {
+  it("2. allows anonymous user to create a CIR complaint via counters/2026 transaction with linked audit log", async () => {
     const ctx = testEnv.authenticatedContext("guest-a", {
       firebase: { sign_in_provider: "anonymous" },
     });
     const db = ctx.firestore();
+    const incidentId = "CIR-2026-000001";
     const batch = writeBatch(db);
-    batch.set(doc(db, "incidents", "INC-ANON-1"), baseIncident("INC-ANON-1", "guest-a"));
-    batch.set(doc(db, "auditLogs", "LOG-1"), baseAudit("LOG-1", "guest-a", "INC-ANON-1"));
+    batch.set(doc(db, "counters", "2026"), { last: 1, lastIncidentId: incidentId });
+    batch.set(doc(db, "incidents", incidentId), baseIncident(incidentId, "guest-a"));
+    batch.set(doc(db, "auditLogs", "LOG-1"), baseAudit("LOG-1", "guest-a", incidentId));
     await assertSucceeds(batch.commit());
   });
 
@@ -128,8 +131,7 @@ describe("Firestore Security Rules Emulator Suite", () => {
   });
 
   it("4. keeps incidentTracking locked closed for everyone", async () => {
-    const adminDb = testEnv.authenticatedContext("admin-1", {
-      email: ADMIN_EMAIL,
+    const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
       email_verified: true,
       firebase: { sign_in_provider: "password" },
     }).firestore();
@@ -138,8 +140,7 @@ describe("Firestore Security Rules Emulator Suite", () => {
   });
 
   it("5. denies admin access when sign_in_provider is not password", async () => {
-    const googleAdminDb = testEnv.authenticatedContext("admin-google", {
-      email: ADMIN_EMAIL,
+    const googleAdminDb = testEnv.authenticatedContext(ADMIN_UID, {
       email_verified: true,
       firebase: { sign_in_provider: "google.com" },
     }).firestore();
@@ -147,29 +148,26 @@ describe("Firestore Security Rules Emulator Suite", () => {
   });
 
   it("6. denies admin access when email is not verified", async () => {
-    const unverifiedDb = testEnv.authenticatedContext("admin-unverified", {
-      email: ADMIN_EMAIL,
+    const unverifiedDb = testEnv.authenticatedContext(ADMIN_UID, {
       email_verified: false,
       firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertFails(getDocs(collection(unverifiedDb, "incidents")));
   });
 
-  it("7. denies admin access when email does not match the authorized admin", async () => {
-    const wrongEmailDb = testEnv.authenticatedContext("other-admin", {
-      email: "attacker@example.com",
+  it("7. denies admin access when UID does not match the authorized admin", async () => {
+    const wrongUidDb = testEnv.authenticatedContext("other-admin-uid", {
       email_verified: true,
       firebase: { sign_in_provider: "password" },
     }).firestore();
-    await assertFails(getDocs(collection(wrongEmailDb, "incidents")));
+    await assertFails(getDocs(collection(wrongUidDb, "incidents")));
   });
 
   it("8. allows verified password-authenticated authorized admin to list and resolve incidents", async () => {
     await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
       await setDoc(doc(adminCtx.firestore(), "incidents", "INC-RES-1"), baseIncident("INC-RES-1", "guest-a"));
     });
-    const adminDb = testEnv.authenticatedContext("admin-uid", {
-      email: ADMIN_EMAIL,
+    const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
       email_verified: true,
       firebase: { sign_in_provider: "password" },
     }).firestore();
@@ -177,7 +175,7 @@ describe("Firestore Security Rules Emulator Suite", () => {
     await assertSucceeds(
       updateDoc(doc(adminDb, "incidents", "INC-RES-1"), {
         status: "resolved",
-        resolvedBy: ADMIN_EMAIL,
+        resolvedBy: "Campus Administrator",
         resolvedAt: serverTimestamp(),
         resolutionFeedback: "Verified and closed.",
         resolutionReason: "Verified and closed.",
@@ -194,9 +192,10 @@ describe("Firestore Security Rules Emulator Suite", () => {
 
     // Valid identified report + /private/reporter succeeds
     const validBatch = writeBatch(db);
-    validBatch.set(doc(db, "incidents", "INC-ID-1"), baseIncident("INC-ID-1", "guest-id", { anonymous: false }));
-    validBatch.set(doc(db, "incidents", "INC-ID-1", "private", "reporter"), {
-      incidentId: "INC-ID-1",
+    validBatch.set(doc(db, "counters", "2026"), { last: 1, lastIncidentId: "CIR-2026-000001" });
+    validBatch.set(doc(db, "incidents", "CIR-2026-000001"), baseIncident("CIR-2026-000001", "guest-id", { anonymous: false }));
+    validBatch.set(doc(db, "incidents", "CIR-2026-000001", "private", "reporter"), {
+      incidentId: "CIR-2026-000001",
       ownerId: "guest-id",
       reporterName: "Asha Rao",
       universityId: "2024CS0142",
@@ -207,9 +206,10 @@ describe("Firestore Security Rules Emulator Suite", () => {
 
     // Anonymous report with /private/reporter must fail
     const anonPiiBatch = writeBatch(db);
-    anonPiiBatch.set(doc(db, "incidents", "INC-ANON-PII"), baseIncident("INC-ANON-PII", "guest-id", { anonymous: true }));
-    anonPiiBatch.set(doc(db, "incidents", "INC-ANON-PII", "private", "reporter"), {
-      incidentId: "INC-ANON-PII",
+    anonPiiBatch.set(doc(db, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    anonPiiBatch.set(doc(db, "incidents", "CIR-2026-000002"), baseIncident("CIR-2026-000002", "guest-id", { anonymous: true }));
+    anonPiiBatch.set(doc(db, "incidents", "CIR-2026-000002", "private", "reporter"), {
+      incidentId: "CIR-2026-000002",
       ownerId: "guest-id",
       reporterName: "Should Fail",
       universityId: "2024CS0999",
@@ -220,9 +220,10 @@ describe("Firestore Security Rules Emulator Suite", () => {
 
     // Wrong private docId must fail
     const badDocIdBatch = writeBatch(db);
-    badDocIdBatch.set(doc(db, "incidents", "INC-BAD-DOCID"), baseIncident("INC-BAD-DOCID", "guest-id", { anonymous: false }));
-    badDocIdBatch.set(doc(db, "incidents", "INC-BAD-DOCID", "private", "other"), {
-      incidentId: "INC-BAD-DOCID",
+    badDocIdBatch.set(doc(db, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    badDocIdBatch.set(doc(db, "incidents", "CIR-2026-000002"), baseIncident("CIR-2026-000002", "guest-id", { anonymous: false }));
+    badDocIdBatch.set(doc(db, "incidents", "CIR-2026-000002", "private", "other"), {
+      incidentId: "CIR-2026-000002",
       ownerId: "guest-id",
       reporterName: "Asha Rao",
       universityId: "2024CS0142",
@@ -236,8 +237,7 @@ describe("Firestore Security Rules Emulator Suite", () => {
     await testEnv.withSecurityRulesDisabled(async (adminCtx) => {
       await setDoc(doc(adminCtx.firestore(), "auditLogs", "LOG-IMMUT"), baseAudit("LOG-IMMUT", "guest-a", "INC-1"));
     });
-    const adminDb = testEnv.authenticatedContext("admin-uid", {
-      email: ADMIN_EMAIL,
+    const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
       email_verified: true,
       firebase: { sign_in_provider: "password" },
     }).firestore();
@@ -251,29 +251,79 @@ describe("Firestore Security Rules Emulator Suite", () => {
     }).firestore();
 
     // High severity without reviewQueue must fail
-    await assertFails(
-      setDoc(
-        doc(guestDb, "incidents", "INC-HIGH-NO-Q"),
-        baseIncident("INC-HIGH-NO-Q", "guest-sec", { severity: "high", priority: "high", humanReviewRequired: true })
-      )
+    const noQueueBatch = writeBatch(guestDb);
+    noQueueBatch.set(doc(guestDb, "counters", "2026"), { last: 1, lastIncidentId: "CIR-2026-000001" });
+    noQueueBatch.set(
+      doc(guestDb, "incidents", "CIR-2026-000001"),
+      baseIncident("CIR-2026-000001", "guest-sec", { severity: "high", priority: "high", humanReviewRequired: true })
     );
+    await assertFails(noQueueBatch.commit());
 
     // High severity WITH reviewQueue succeeds
     const batch = writeBatch(guestDb);
+    batch.set(doc(guestDb, "counters", "2026"), { last: 1, lastIncidentId: "CIR-2026-000001" });
     batch.set(
-      doc(guestDb, "incidents", "INC-HIGH-OK"),
-      baseIncident("INC-HIGH-OK", "guest-sec", { severity: "high", priority: "high", humanReviewRequired: true })
+      doc(guestDb, "incidents", "CIR-2026-000001"),
+      baseIncident("CIR-2026-000001", "guest-sec", { severity: "high", priority: "high", humanReviewRequired: true })
     );
-    batch.set(doc(guestDb, "reviewQueue", "INC-HIGH-OK"), baseReview("INC-HIGH-OK", "guest-sec"));
+    batch.set(doc(guestDb, "reviewQueue", "CIR-2026-000001"), baseReview("CIR-2026-000001", "guest-sec"));
     await assertSucceeds(batch.commit());
 
     // Non-admin cannot resolve or delete own incident
     await assertFails(
-      updateDoc(doc(guestDb, "incidents", "INC-HIGH-OK"), {
+      updateDoc(doc(guestDb, "incidents", "CIR-2026-000001"), {
         status: "resolved",
         updatedAt: serverTimestamp(),
       })
     );
-    await assertFails(deleteDoc(doc(guestDb, "incidents", "INC-HIGH-OK")));
+    await assertFails(deleteDoc(doc(guestDb, "incidents", "CIR-2026-000001")));
+  });
+
+  it("12. rejects incident creation without a matching counter increment, and rejects counter skip/lower/list/delete", async () => {
+    const guestA = testEnv.authenticatedContext("guest-c1", {
+      firebase: { sign_in_provider: "anonymous" },
+    }).firestore();
+    const guestB = testEnv.authenticatedContext("guest-c2", {
+      firebase: { sign_in_provider: "anonymous" },
+    }).firestore();
+
+    // Incident without counter update fails
+    await assertFails(
+      setDoc(doc(guestA, "incidents", "CIR-2026-000001"), baseIncident("CIR-2026-000001", "guest-c1"))
+    );
+
+    // Skipping directly to 2 fails
+    const skipBatch = writeBatch(guestA);
+    skipBatch.set(doc(guestA, "counters", "2026"), { last: 2, lastIncidentId: "CIR-2026-000002" });
+    skipBatch.set(doc(guestA, "incidents", "CIR-2026-000002"), baseIncident("CIR-2026-000002", "guest-c1"));
+    await assertFails(skipBatch.commit());
+
+    // Two concurrent transactions receive distinct sequential IDs
+    const createWithCounter = async (db: typeof guestA, ownerId: string) =>
+      runTransaction(db, async (tx) => {
+        const counterRef = doc(db, "counters", "2026");
+        const snap = await tx.get(counterRef);
+        const nextLast = (snap.exists() ? Number(snap.data().last) : 0) + 1;
+        const incidentId = `CIR-2026-${String(nextLast).padStart(6, "0")}`;
+        tx.set(counterRef, { last: nextLast, lastIncidentId: incidentId });
+        tx.set(doc(db, "incidents", incidentId), baseIncident(incidentId, ownerId));
+        return incidentId;
+      });
+
+    const [idA, idB] = await Promise.all([
+      createWithCounter(guestA, "guest-c1"),
+      createWithCounter(guestB, "guest-c2"),
+    ]);
+    expect(idA).not.toBe(idB);
+    expect([idA, idB].sort()).toEqual(["CIR-2026-000001", "CIR-2026-000002"]);
+
+    // Lowering counter or listing/deleting counters fails
+    const lowerBatch = writeBatch(guestA);
+    lowerBatch.set(doc(guestA, "counters", "2026"), { last: 1, lastIncidentId: "CIR-2026-000001" });
+    lowerBatch.set(doc(guestA, "incidents", "CIR-2026-000001"), baseIncident("CIR-2026-000001", "guest-c1"));
+    await assertFails(lowerBatch.commit());
+
+    await assertFails(getDocs(collection(guestA, "counters")));
+    await assertFails(deleteDoc(doc(guestA, "counters", "2026")));
   });
 });

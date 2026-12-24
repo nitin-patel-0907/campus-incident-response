@@ -33,6 +33,7 @@ import {
   type ReviewQueueCounts,
 } from "@/lib/firebase/types";
 import { BLUEPRINT_LIMITS, clampStr } from "@/lib/validation/incidentEngine";
+import { buildPublicStatusSyncUpdate } from "@/lib/firebase/adminMaintenance";
 
 export const REVIEW_PRIORITY_RANK: Record<string, number> = {
   critical: 4,
@@ -507,6 +508,50 @@ export async function completeReviewInFirestore(params: {
         resolutionReason: invReason,
         updatedAt: serverTimestamp(),
       });
+    }
+
+    const publicStatusKey =
+      incSnap.exists() && typeof incSnap.data().publicStatusKey === "string"
+        ? incSnap.data().publicStatusKey
+        : null;
+    if (publicStatusKey && publicStatusKey.length === 64) {
+      if (params.action === "approve") {
+        batch.update(
+          doc(adminDb, "publicStatus", publicStatusKey),
+          buildPublicStatusSyncUpdate({
+            status: "resolved",
+            statusNote: "Verified and resolved by campus administration.",
+            includeResolvedAt: "set",
+          })
+        );
+      } else if (params.action === "escalate") {
+        batch.update(
+          doc(adminDb, "publicStatus", publicStatusKey),
+          buildPublicStatusSyncUpdate({
+            status: "in_progress",
+            statusNote: "Escalated for urgent review.",
+            includeResolvedAt: "keep",
+          })
+        );
+      } else if (params.action === "request_info") {
+        batch.update(
+          doc(adminDb, "publicStatus", publicStatusKey),
+          buildPublicStatusSyncUpdate({
+            status: "in_progress",
+            statusNote: "Additional details requested during review.",
+            includeResolvedAt: "keep",
+          })
+        );
+      } else if (params.action === "mark_duplicate" || params.action === "mark_invalid") {
+        batch.update(
+          doc(adminDb, "publicStatus", publicStatusKey),
+          buildPublicStatusSyncUpdate({
+            status: "spam",
+            statusNote: "Closed as duplicate or invalid after review.",
+            includeResolvedAt: "keep",
+          })
+        );
+      }
     }
 
     const actionLabelMap: Record<ReviewDecision, string> = {
