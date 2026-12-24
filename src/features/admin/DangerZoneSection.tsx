@@ -21,6 +21,10 @@ import {
   type PurgePreviewCounts,
   type PurgeProgress,
 } from "@/lib/firebase/adminMaintenance";
+import {
+  resetAllAndLoadTenSamplesInFirestore,
+  type ResetAndSeedProgress,
+} from "@/lib/firebase/sampleReset";
 import { PageCard } from "@/components/shared/DashboardPrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,12 +44,23 @@ interface DangerZoneSectionProps {
 }
 
 const CONFIRM_PHRASE = "DELETE ALL COMPLAINTS";
+const RESET_PHRASE = "RESET DEMO DATA";
 
 export function DangerZoneSection({ onExportAllCsv, onDataChanged }: DangerZoneSectionProps) {
   const { user } = useAuth();
   const [preview, setPreview] = useState<PurgePreviewCounts | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+
+  // Reset & Load 10 Sample Complaints state
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetPhrase, setResetPhrase] = useState("");
+  const [resetting, setResetting] = useState(false);
+  const [resetProgress, setResetProgress] = useState<ResetAndSeedProgress | null>(null);
+  const [resetResult, setResetResult] = useState<{
+    deletedIncidents: number;
+    createdCount: number;
+  } | null>(null);
 
   const [exportingCsv, setExportingCsv] = useState(false);
   const [csvExported, setCsvExported] = useState(false);
@@ -92,6 +107,54 @@ export function DangerZoneSection({ onExportAllCsv, onDataChanged }: DangerZoneS
       }
     } finally {
       setExportingCsv(false);
+    }
+  };
+
+  const handleResetAndLoadSamples = async () => {
+    if (!user || !user.email) {
+      toast.error("Admin email session is required.");
+      return;
+    }
+    if (resetPhrase.trim() !== RESET_PHRASE) {
+      toast.error(`Type "${RESET_PHRASE}" exactly to confirm.`);
+      return;
+    }
+    if (!resetPassword) {
+      toast.error("Enter your admin password to reauthenticate.");
+      return;
+    }
+
+    setResetting(true);
+    setResetResult(null);
+    setResetProgress(null);
+
+    try {
+      const credential = EmailAuthProvider.credential(user.email, resetPassword);
+      await reauthenticateWithCredential(user, credential);
+
+      const res = await resetAllAndLoadTenSamplesInFirestore({
+        adminUid: user.uid,
+        adminLabel: user.displayName || user.email,
+        onProgress: (next) => setResetProgress({ ...next }),
+      });
+
+      setResetResult({
+        deletedIncidents: res.deletedIncidents,
+        createdCount: res.createdIds.length,
+      });
+      setResetPassword("");
+      setResetPhrase("");
+      toast.success(
+        `Deleted ${res.deletedIncidents} old complaints and loaded ${res.createdIds.length} Indian campus sample complaints.`
+      );
+      await loadPreview();
+      onDataChanged();
+    } catch (err) {
+      toast.error(
+        formatUserFriendlyError(err, "Could not reset complaints. Check your admin password.")
+      );
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -193,6 +256,114 @@ export function DangerZoneSection({ onExportAllCsv, onDataChanged }: DangerZoneS
 
   return (
     <div className="space-y-6">
+      {/* One-action Reset & Load 10 Sample Indian Campus Complaints */}
+      <PageCard className="p-5 sm:p-6 border-primary/40 bg-primary/5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="h-9 w-9 rounded-lg bg-primary/15 border border-primary/35 flex items-center justify-center text-primary shrink-0">
+              <RefreshCw className={`h-4 w-4 ${resetting ? "animate-spin" : ""}`} />
+            </div>
+            <div className="space-y-0.5">
+              <h3 className="text-base font-bold text-foreground">
+                Delete all previous complaints &amp; load 10 sample complaints
+              </h3>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Permanently deletes every existing complaint (including private reporter records,
+                review items, and tracking statuses), then automatically loads 10 fresh Indian
+                campus complaints across categories (2 new, 3 in review, 3 resolved, 2 spam).
+              </p>
+            </div>
+          </div>
+          {preview && (
+            <div className="text-xs font-medium text-muted-foreground shrink-0">
+              Current complaints:{" "}
+              <span className="font-bold text-foreground tabular-nums">{preview.incidents}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="reset-password" className="text-xs font-medium text-foreground">
+              Admin password (reauthenticate)
+            </Label>
+            <Input
+              id="reset-password"
+              type="password"
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+              placeholder="Enter your admin password"
+              disabled={resetting || purging}
+              autoComplete="current-password"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="reset-phrase" className="text-xs font-medium text-foreground">
+              Type <code className="font-mono font-bold">{RESET_PHRASE}</code>
+            </Label>
+            <Input
+              id="reset-phrase"
+              value={resetPhrase}
+              onChange={(e) => setResetPhrase(e.target.value)}
+              placeholder={RESET_PHRASE}
+              disabled={resetting || purging}
+              className="font-mono uppercase"
+              autoComplete="off"
+            />
+          </div>
+        </div>
+
+        {resetProgress && (
+          <div className="rounded-xl border border-border bg-card p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">{resetProgress.stage}</span>
+              <span className="font-mono tabular-nums text-muted-foreground">
+                {resetProgress.current}/{resetProgress.total}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-muted overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all duration-200"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((resetProgress.current / Math.max(1, resetProgress.total)) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {resetResult && !resetting && (
+          <div className="rounded-xl border border-success/35 bg-success/10 p-3.5 text-xs text-foreground">
+            Done. Deleted <strong>{resetResult.deletedIncidents}</strong> old complaints and
+            loaded <strong>{resetResult.createdCount}</strong> fresh Indian campus complaints.
+          </div>
+        )}
+
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            disabled={
+              resetting ||
+              purging ||
+              !resetPassword ||
+              resetPhrase.trim() !== RESET_PHRASE
+            }
+            onClick={() => void handleResetAndLoadSamples()}
+            className="min-h-[42px]"
+          >
+            {resetting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {resetting ? "Resetting & loading samples..." : "Reset & Load 10 Samples"}
+          </Button>
+        </div>
+      </PageCard>
+
       {/* Retention cleanup */}
       <PageCard className="p-5 sm:p-6 space-y-4">
         <div className="flex items-start gap-3">
